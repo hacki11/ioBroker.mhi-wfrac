@@ -1,4 +1,9 @@
 # Older changes
+## 2.3.1 (2026-12-06)
+* (copilot) Detect WF-RAC firmware that requires account API V2
+* (copilot) Send V2 writes and account registration using the unit MAC; keep reads and older firmware on V1
+* (copilot) Improve state ID handling and API response error reporting
+
 ## 2.1.4 (2025-04-27)
 * (hacki11) Use sanitized ID to check if online state can be modified
 

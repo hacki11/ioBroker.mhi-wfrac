@@ -1,30 +1,104 @@
 "use strict";
 
-/**
- * This is a dummy TypeScript test file using chai and mocha
- *
- * It's automatically excluded from npm and its build output is excluded from both git and npm.
- * It is advised to test all your modules with accompanying *.test.js-files
- */
+const assert = require("node:assert/strict");
+const { describe, it } = require("mocha");
+const proxyquire = require("proxyquire").noCallThru();
 
-// tslint:disable:no-unused-expression
+class TestAdapter {
+    constructor() {
+        this.log = { debug: () => {} };
+    }
 
-const { expect } = require("chai");
-// import { functionToTest } from "./moduleToTest";
+    on() {}
+}
 
-describe("module to test => function to test", () => {
-    // initializing logic
-    const expected = 5;
-
-    it(`should return ${expected}`, () => {
-        const result = 5;
-        // assign result a value from functionToTest
-        expect(result).to.equal(expected);
-        // or using the should() syntax
-        result.should.equal(expected);
+function createAdapter() {
+    let request;
+    const axios = {
+        post: async (url, data) => {
+            request = { url, data };
+            return { data: { result: 0 } };
+        },
+    };
+    const createInstance = proxyquire("./main.js", {
+        "@iobroker/adapter-core": { Adapter: TestAdapter },
+        axios,
+        "axios-retry": { default: () => {} },
     });
-    // ... more tests => it
 
+    return {
+        adapter: createInstance({}),
+        getRequest: () => request,
+    };
+}
+
+describe("API request format", () => {
+    it("uses the V2 envelope for setAirconStat on V2 firmware", async () => {
+        const { adapter, getRequest } = createAdapter();
+        const device = {
+            airconAddress: "192.0.2.1",
+            airconMac: "AA:BB:CC:DD:EE:FF",
+            accountManagementV2: true,
+            useHttps: false,
+        };
+
+        await adapter._postConnection(device, "setAirconStat", {
+            airconId: "unit-id",
+            airconStat: "encoded-state",
+        });
+
+        assert.equal(getRequest().data.apiVer, "2.0");
+        assert.equal(getRequest().data.operatorId, "AA:BB:CC:DD:EE:FF");
+        assert.equal(getRequest().data.opemode, 0);
+    });
+
+    it("keeps read requests in the V1 envelope on V2 firmware", async () => {
+        const { adapter, getRequest } = createAdapter();
+        const device = {
+            airconAddress: "192.0.2.1",
+            airconMac: "AA:BB:CC:DD:EE:FF",
+            accountManagementV2: true,
+            useHttps: false,
+        };
+
+        await adapter._postConnection(device, "getAirconStat", { airconId: "unit-id" });
+
+        assert.equal(getRequest().data.apiVer, "1.0");
+        assert.equal(getRequest().data.operatorId, "d2bc4571-1cea-4858-b0f2-34c18bef1901");
+        assert.equal(Object.hasOwn(getRequest().data, "opemode"), false);
+    });
+
+    it("keeps V1 write requests unchanged on older firmware", async () => {
+        const { adapter, getRequest } = createAdapter();
+        const device = {
+            airconAddress: "192.0.2.1",
+            airconMac: "AA:BB:CC:DD:EE:FF",
+            accountManagementV2: false,
+            useHttps: false,
+        };
+
+        await adapter._postConnection(device, "setAirconStat", {});
+
+        assert.equal(getRequest().data.apiVer, "1.0");
+        assert.equal(getRequest().data.operatorId, "d2bc4571-1cea-4858-b0f2-34c18bef1901");
+        assert.equal(Object.hasOwn(getRequest().data, "opemode"), false);
+    });
+
+    it("registers the V2 account under the device MAC", async () => {
+        const { adapter, getRequest } = createAdapter();
+        const device = {
+            airconAddress: "192.0.2.1",
+            airconId: "unit-id",
+            airconMac: "AA:BB:CC:DD:EE:FF",
+            accountManagementV2: true,
+            useHttps: false,
+        };
+
+        await adapter.update_account_info(device);
+
+        assert.equal(getRequest().data.apiVer, "2.0");
+        assert.equal(getRequest().data.operatorId, "AA:BB:CC:DD:EE:FF");
+        assert.equal(getRequest().data.contents.accountId, "AA:BB:CC:DD:EE:FF");
+        assert.equal(device.accountInfoUpdated, true);
+    });
 });
-
-// ... more test suites => describe

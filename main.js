@@ -6,6 +6,7 @@
 
 const utils = require("@iobroker/adapter-core");
 const Device = require("./lib/Device.js");
+const usesAccountManagementV2 = require("./lib/AccountManagement.js");
 const axios = require("axios");
 const https = require("node:https");
 const axiosRetry = require("axios-retry").default;
@@ -96,15 +97,15 @@ class MHIWFRac extends utils.Adapter {
     }
 
     async setStateVal(id, state) {
-        const airconId = await this.getObjectAsync(id).then(obj => obj?.native.airconId);
+        const airconId = await this.getObjectAsync(id).then(obj => obj?.native?.airconId);
         const val = state.val;
         const device = this.devices[airconId];
-        let valchange = 0;
-        let idS = "";
-        const h = id.split(".");
-        if (h.length == 4) {
-            idS = h[3];
+        if (!device) {
+            this.log.error(`Could not handle state change ${id}: no matching device found for airconId ${airconId}`);
+            return;
         }
+        let valchange = 0;
+        const idS = id.split(".").pop();
         switch (idS) {
             case "power":
                 device.airconStat.operation = val;
@@ -598,7 +599,9 @@ class MHIWFRac extends utils.Adapter {
             // The state was changed
             if (state.ack === false) {
                 this.log.debug(`state ${id} changed: ${state.val} (ack = ${state.ack})`);
-                this.setStateVal(id, state);
+                this.setStateVal(id, state).catch(error =>
+                    this.log.error(`Could not handle state change ${id}: ${error}`),
+                );
             }
         } else {
             // The state was deleted
@@ -626,14 +629,23 @@ class MHIWFRac extends utils.Adapter {
 
     async _postConnection(connection, cmd, contents, options = {}) {
         const url = this.buildDeviceUrl(connection, cmd);
+        const v2Write =
+            connection.accountManagementV2 === true &&
+            [COMMAND_SET_AIRCON_STAT, COMMAND_UPDATE_ACCOUNT_INFO, "deleteAccountInfo"].includes(cmd);
+        if (v2Write && !connection.airconMac) {
+            throw new Error(`Cannot send ${cmd} using API V2 without the device MAC address`);
+        }
 
         const data = {
-            apiVer: "1.0",
+            apiVer: v2Write ? "2.0" : "1.0",
             command: cmd,
             deviceId: AIRCON_DEVICEID,
-            operatorId: OPERATORID,
+            operatorId: v2Write ? connection.airconMac : OPERATORID,
             timestamp: Math.floor(Date.now() / 1000),
         };
+        if (v2Write && cmd === COMMAND_SET_AIRCON_STAT) {
+            data.opemode = 0;
+        }
         if (contents !== undefined && contents !== "") {
             data["contents"] = contents;
         }
@@ -658,6 +670,12 @@ class MHIWFRac extends utils.Adapter {
             .then(response => {
                 ret.response = response.data;
                 this.log.debug(`_post | return: ${cmd}::${JSON.stringify(response.data)}`);
+                if (response.data?.result !== 0) {
+                    const result = response.data?.result ?? "missing";
+                    throw new Error(
+                        `Device API rejected ${cmd} (result=${result}): ${JSON.stringify(response.data)}`,
+                    );
+                }
             });
 
         return ret;
@@ -691,16 +709,19 @@ class MHIWFRac extends utils.Adapter {
     }
 
     async update_account_info(device) {
-        //Update the account info on the airco (sets to operator id of the device)
         const contents = {
-            accountId: OPERATORID,
+            accountId: device.accountManagementV2 ? device.airconMac : OPERATORID,
             [KEY_AIRCON_ID]: device.airconId,
             remote: 0,
             timezone: TIMEZONE,
         };
-        await this._postConnection(device, COMMAND_UPDATE_ACCOUNT_INFO, contents).catch(error =>
-            this.errorHandler(device, `Failed to update account info on device! | ${error}`),
-        );
+        try {
+            await this._postConnection(device, COMMAND_UPDATE_ACCOUNT_INFO, contents);
+            device.accountInfoUpdated = true;
+        } catch (error) {
+            device.accountInfoUpdated = false;
+            this.errorHandler(device, `Failed to update account info on device! | ${error}`);
+        }
     }
 
     async register(address, name) {
@@ -721,7 +742,7 @@ class MHIWFRac extends utils.Adapter {
                         device.online = true;
                         this.devices[device.airconId] = device;
 
-                        await this.update_account_info(device);
+                        await this.getDataFromDevice(device);
                     } else {
                         this.errorHandler(device, `Failed to register device! | ${JSON.stringify(ret)}`);
                     }
@@ -760,17 +781,33 @@ class MHIWFRac extends utils.Adapter {
             [KEY_AIRCON_ID]: device.airconId,
         };
         await this._postConnection(device, COMMAND_GET_AIRCON_STAT, contents)
-            .then(ret => {
+            .then(async ret => {
                 if (ret.error === "") {
+                    if (typeof ret.response?.contents?.airconStat !== "string") {
+                        throw new Error(`Invalid ${COMMAND_GET_AIRCON_STAT} response: ${JSON.stringify(ret.response)}`);
+                    }
                     device.acCoder.fromBase64(device.airconStat, ret.response.contents.airconStat);
                     this.log.debug(`getDataFromDevice | AirconStat::${JSON.stringify(device.airconStat)}`);
-                    device.firmwareVersion_wireless = ret.response.contents.wireless.firmVer;
-                    device.firmwareVersion_mcu = ret.response.contents.mcu.firmVer;
-                    device.firmwareType = ret.response.contents.firmType;
-                    device.connected_accounts = ret.response.contents.numOfAccount;
-                    device.ledStat = ret.response.contents.ledStat;
-                    device.autoHeating = ret.response.contents.autoHeating;
+                    const responseContents = ret.response.contents;
+                    device.firmwareVersion_wireless = responseContents.wireless?.firmVer || "";
+                    device.firmwareVersion_mcu = responseContents.mcu?.firmVer || "";
+                    device.firmwareType = responseContents.firmType || "";
+                    device.connected_accounts = responseContents.numOfAccount || 0;
+                    device.ledStat = responseContents.ledStat || 0;
+                    device.autoHeating = responseContents.autoHeating || 0;
+                    const accountManagementV2 = usesAccountManagementV2(
+                        device.airconStat.modelNoRaw,
+                        device.firmwareVersion_wireless,
+                        device.firmwareVersion_mcu,
+                    );
+                    if (device.accountManagementV2 !== accountManagementV2) {
+                        device.accountManagementV2 = accountManagementV2;
+                        device.accountInfoUpdated = false;
+                    }
                     device.online = true;
+                    if (!device.accountInfoUpdated) {
+                        await this.update_account_info(device);
+                    }
                 }
             })
             .catch(error => this.errorHandler(device, `Could not get Data: ${error}`));
@@ -785,6 +822,9 @@ class MHIWFRac extends utils.Adapter {
         await this._postConnection(device, COMMAND_SET_AIRCON_STAT, contents)
             .then(ret => {
                 if (ret.error === "") {
+                    if (typeof ret.response?.contents?.airconStat !== "string") {
+                        throw new Error(`Invalid ${COMMAND_SET_AIRCON_STAT} response: ${JSON.stringify(ret.response)}`);
+                    }
                     device.acCoder.fromBase64(device.airconStat, ret.response.contents.airconStat);
                 }
             })

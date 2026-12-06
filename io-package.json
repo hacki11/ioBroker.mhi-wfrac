@@ -1,8 +1,21 @@
 {
   "common": {
     "name": "mhi-wfrac",
-    "version": "2.3.0",
+    "version": "2.3.1",
     "news": {
+      "2.3.1": {
+        "en": "Support V2 account management for newer WF-RAC firmware",
+        "de": "V2-Kontoverwaltung für neuere WF-RAC-Firmware unterstützen",
+        "ru": "Добавлена поддержка управления учетными записями V2 для новой прошивки WF-RAC",
+        "pt": "Suporte ao gerenciamento de contas V2 para firmware WF-RAC mais recente",
+        "nl": "Ondersteuning voor V2-accountbeheer voor nieuwere WF-RAC-firmware",
+        "fr": "Prise en charge de la gestion des comptes V2 pour les nouveaux firmwares WF-RAC",
+        "it": "Supporto alla gestione degli account V2 per i firmware WF-RAC più recenti",
+        "es": "Compatibilidad con la gestión de cuentas V2 para el firmware WF-RAC más reciente",
+        "pl": "Obsługa zarządzania kontami V2 dla nowszego oprogramowania WF-RAC",
+        "uk": "Підтримка керування обліковими записами V2 для новішої прошивки WF-RAC",
+        "zh-cn": "支持较新 WF-RAC 固件的 V2 账户管理"
+      },
       "2.3.0": {
         "en": "Adapter requires node.js >= 22 now\nAdd support for WF-RAC firmware v200\nMaintenance work for repo checker warnings and project housekeeping",
         "de": "Der Adapter benötigt jetzt Node.js >= 22.\nUnterstützung für WF-RAC Firmware v200 hinzufügen\nWartungsarbeiten für Repository-Checker-Warnungen und Projektpflege",

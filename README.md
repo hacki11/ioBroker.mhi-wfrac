@@ -29,6 +29,9 @@ Thank you very much for your work - It really helped me a lot.
     Placeholder for the next version (at the beginning of the line):
     ### **WORK IN PROGRESS**
 -->
+### 2.3.1
+- (copilot) Support V2 account management for newer WF-RAC firmware
+
 ### 2.3.0 (2026-07-07)
 - (copilot) Adapter requires node.js >= 22 now
 - (hacki11) Add support for WF-RAC firmware v200

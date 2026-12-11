@@ -15,7 +15,7 @@ axiosRetry(axios, {
         return retryCount * 2000;
     },
     shouldResetTimeout: true,
-    retryCondition: _error => true, // retry no matter what (also on POST)
+    retryCondition: error => error.code !== "ERR_CANCELED", // Retry all failures except canceled requests.
 });
 
 const KEY_AIRCON_ID = "airconId";
@@ -45,9 +45,11 @@ class MHIWFRac extends utils.Adapter {
         this.on("ready", this.onReady.bind(this));
         this.on("stateChange", this.onStateChange.bind(this));
         this.on("unload", this.onUnload.bind(this));
-        this.devices = {};
-        // devices that could not be registered yet (e.g. unreachable at adapter start) - retried on every update
-        this.pendingDevices = [];
+        // eslint-disable-next-line jsdoc/check-tag-names -- Required for JavaScript type checking.
+        /** @type {Device[]} */
+        this.devices = [];
+        this.stopping = false;
+        this.requestController = new AbortController();
     }
 
     /**
@@ -70,18 +72,11 @@ class MHIWFRac extends utils.Adapter {
             this.config.interval = 20;
         }
 
+        // create devices, but do not register them here but in the update handler
         for (const device of this.config.devices) {
             if (device["enabled"]) {
-                this.log.debug(`onReady::register(${device["ip"]}/${device["name"]})`);
-                if (!(await this.register(device["ip"], device["name"]))) {
-                    this.pendingDevices.push({ ip: device["ip"], name: device["name"] });
-                }
+                this.devices.push(new Device(this.log, device["name"], device["ip"]));
             }
-        }
-
-        for (const device of Object.values(this.devices)) {
-            this.log.debug("onReady::initIOBStates");
-            await this.initIOBStates(device);
         }
 
         this.update();
@@ -100,57 +95,75 @@ class MHIWFRac extends utils.Adapter {
     }
 
     async setStateVal(id, state) {
-        const airconId = await this.getObjectAsync(id).then(obj => obj?.native.airconId);
-        const val = state.val;
-        const device = this.devices[airconId];
-        if (!device) {
-            // e.g. device not registered (unreachable since adapter start) - would throw on device.airconStat
-            this.log.warn(`Cannot set ${id}: device ${airconId} is not connected`);
+        if (this.stopping) {
             return;
         }
-        let valchange = 0;
-        let idS = "";
-        const h = id.split(".");
-        if (h.length == 4) {
-            idS = h[3];
+        const airconId = await this.getObjectAsync(id).then(obj => obj?.native?.airconId);
+        const val = state.val;
+        const device = this.devices.find(device => device.airconId === airconId);
+        if (!device) {
+            // a user may write to a state for an air conditioner that is no longer configured.
+            throw new Error(`Device ${airconId} not found!`);
         }
-        switch (idS) {
-            case "power":
-                device.airconStat.operation = val;
-                valchange++;
-                break;
-            case "mode":
-                device.airconStat.operationMode = val;
-                valchange++;
-                break;
-            case "fanSpeed":
-                device.airconStat.airFlow = val;
-                valchange++;
-                break;
-            case "targetTemperature":
-                device.airconStat.presetTemp = val;
-                valchange++;
-                break;
-            case "swingLeftRight":
-                device.airconStat.windDirectionLR = val;
-                valchange++;
-                break;
-            case "swingUpDown":
-                device.airconStat.windDirectionUD = val;
-                valchange++;
-                break;
-            case "3dAuto":
-                device.airconStat.entrust = val;
-                valchange++;
-                break;
-        }
-        if (valchange > 0) {
-            await this.sendDataToDevice(device);
-            await this.setIOBStates(device);
-        }
+        const idS = id.split(".").pop();
+        await this.queue(device, async () => {
+            // send write requests for READY & OFFLINE (could be temporarily, recovering possible)
+            if (device.status !== Device.STATUS.READY && device.status !== Device.STATUS.OFFLINE) {
+                this.log.warn(`${device.name}: Cannot set ${id}, device not initialized`);
+                return;
+            }
+            let valchange = 0;
+            // save the previous data to restore them in case of an communication error
+            const previous = { ...device.airconStat };
+            switch (idS) {
+                case "power":
+                    device.airconStat.operation = val;
+                    valchange++;
+                    break;
+                case "mode":
+                    device.airconStat.operationMode = val;
+                    valchange++;
+                    break;
+                case "fanSpeed":
+                    device.airconStat.airFlow = val;
+                    valchange++;
+                    break;
+                case "targetTemperature":
+                    device.airconStat.presetTemp = val;
+                    valchange++;
+                    break;
+                case "swingLeftRight":
+                    device.airconStat.windDirectionLR = val;
+                    valchange++;
+                    break;
+                case "swingUpDown":
+                    device.airconStat.windDirectionUD = val;
+                    valchange++;
+                    break;
+                case "3dAuto":
+                    device.airconStat.entrust = val;
+                    valchange++;
+                    break;
+            }
+            if (valchange > 0) {
+                try {
+                    await this.sendDataToDevice(device);
+                    await this.deviceReady(device);
+                } catch (error) {
+                    // restore previous values
+                    Object.assign(device.airconStat, previous);
+                    await this.errorHandler(device, error);
+                }
+                await this.setIOBStates(device);
+                this.updateConnectionInfo();
+            }
+        });
     }
 
     async setIOBStates(device) {
+        if (this.stopping || !device.statesCreated) {
+            return;
+        }
         const airconChannel = this.name2id(device.airconId);
         try {
             await this.setState(`${airconChannel}.power`, device.airconStat.operation, true);
@@ -178,7 +191,6 @@ class MHIWFRac extends utils.Adapter {
             await this.setState(`${airconChannel}.mcuFirmwareVersion`, device.firmwareVersion_mcu, true);
             await this.setState(`${airconChannel}.accounts`, device.connected_accounts, true);
             await this.setState(`${airconChannel}.autoHeating`, device.autoHeating, true);
-            await this.setState(`${airconChannel}.online`, device.online, true);
         } catch (e) {
             // a problem writing ioBroker states says nothing about the device connection - don't set it offline
             this.log.warn(
@@ -188,6 +200,10 @@ class MHIWFRac extends utils.Adapter {
     }
 
     async initIOBStates(device) {
+        if (this.stopping || device.statesCreated) {
+            return;
+        }
+
         const airconChannel = this.name2id(device.airconId);
         const airconId = device.airconId;
 
@@ -565,24 +581,48 @@ class MHIWFRac extends utils.Adapter {
             native: { airconId: airconId },
         });
         this.subscribeStates(`${airconChannel}.online`);
+        device.statesCreated = true;
     }
 
     async update() {
-        // retry registering devices that were not reachable so far - otherwise they stay missing until a restart
-        for (const pending of [...this.pendingDevices]) {
-            const device = await this.register(pending.ip, pending.name, true);
-            if (device) {
-                this.log.info(`${pending.name}: registered after a previous failure`);
-                this.pendingDevices = this.pendingDevices.filter(p => p !== pending);
-                await this.initIOBStates(device);
-            }
+        if (this.stopping) {
+            return;
         }
-        for (const device of Object.values(this.devices)) {
-            await this.getDataFromDevice(device);
-            await this.setIOBStates(device);
+        for (const device of this.devices) {
+            await this.updateDevice(device);
+        }
+        if (this.stopping) {
+            return;
         }
         this.updateConnectionInfo();
         this.timeout = this.setTimeout(() => this.update(), this.config.interval * 1000);
+    }
+
+    /**
+     * Disconnected devices initialize; ready/offline devices poll. Only complete initialization reaches ready.
+     *
+     * @param {Device} device
+     */
+    async updateDevice(device) {
+        return this.queue(device, async () => {
+            try {
+                switch (device.status) {
+                    case Device.STATUS.DISCONNECTED:
+                        await this.connectDevice(device);
+                        break;
+                    case Device.STATUS.READY:
+                    case Device.STATUS.OFFLINE:
+                        break;
+                    default:
+                        throw new Error(`Unknown device status: ${device.status}`);
+                }
+                await this.getDataFromDevice(device);
+                await this.deviceReady(device);
+                await this.setIOBStates(device);
+            } catch (error) {
+                await this.errorHandler(device, error);
+            }
+        });
     }
 
     /**
@@ -590,20 +630,21 @@ class MHIWFRac extends utils.Adapter {
      *
      * @param {() => void} callback
      */
-    onUnload(callback) {
+    async onUnload(callback) {
+        // Skip pending work and cancel HTTP requests before publishing the offline states.
+        this.stopping = true;
+        this.requestController.abort();
         try {
             // Here you must clear all timeouts or intervals that may still be active
             if (this.timeout) {
                 this.clearTimeout(this.timeout);
             }
             // set online state to false for all devices
-            Object.values(this.devices).forEach(device => {
-                this.setOnlineState(device, false);
-            });
-            this.setState("info.connection", false, true);
-
-            callback();
+            await Promise.all(this.devices.map(device => this.setOnlineState(device, false)));
+            await this.setState("info.connection", false, true);
         } catch (e) {
+            this.log.warn(`Could not publish shutdown states: ${e}`);
+        } finally {
             callback();
         }
     }
@@ -645,8 +686,9 @@ class MHIWFRac extends utils.Adapter {
         return `${baseUrl}${BEAVER_COMMAND_PATH}/${cmd}`;
     }
 
-    async _postConnection(connection, cmd, contents, options = {}) {
-        const url = this.buildDeviceUrl(connection, cmd);
+    async _postConnection(device, cmd, contents, options = {}) {
+        this.requestController.signal.throwIfAborted();
+        const url = this.buildDeviceUrl(device, cmd);
 
         const data = {
             apiVer: "1.0",
@@ -660,12 +702,13 @@ class MHIWFRac extends utils.Adapter {
         }
 
         const ret = { error: "", response: {} };
-        this.log.debug(`_post | url:${url}::data: ${cmd}::${JSON.stringify(data)}`);
+        this.log.silly(`${device.name} | req: url:${url}::data: ${cmd}::${JSON.stringify(data)}`);
 
         await axios
             .post(url, data, {
                 timeout: 5000, // Set a timeout of 5 seconds
-                httpsAgent: connection.useHttps ? HTTPS_AGENT : undefined,
+                signal: this.requestController.signal,
+                httpsAgent: device.useHttps ? HTTPS_AGENT : undefined,
                 // Only override the retry option when retries are disabled: axios-retry merges this object over the
                 // global config, so `retries: undefined` would replace the configured 4 retries and disable them all.
                 ...(options.disableRetry ? { "axios-retry": { retries: 0 } } : {}),
@@ -678,37 +721,44 @@ class MHIWFRac extends utils.Adapter {
             })
             .then(response => {
                 ret.response = response.data;
-                this.log.debug(`_post | return: ${cmd}::${JSON.stringify(response.data)}`);
+                this.log.silly(`${device.name} | ret: ${cmd}::${JSON.stringify(response.data)}`);
+                if (
+                    [COMMAND_SET_AIRCON_STAT, COMMAND_UPDATE_ACCOUNT_INFO].includes(cmd) &&
+                    response.data?.result !== 0
+                ) {
+                    throw new Error(`Device API rejected ${cmd}: ${JSON.stringify(response.data)}`, {
+                        cause: response.data,
+                    });
+                }
             });
 
         return ret;
     }
 
-    async detectDeviceConnection(address) {
-        const candidates = [
-            { address, useHttps: false },
-            { address, useHttps: true },
-        ];
-
-        for (const candidate of candidates) {
+    async detectDeviceConnection(device) {
+        for (const useHttps of [false, true]) {
             try {
-                const ret = await this._postConnection(candidate, COMMAND_GET_DEVICE_INFO, undefined, {
+                device.useHttps = useHttps;
+                const ret = await this._postConnection(device, COMMAND_GET_DEVICE_INFO, undefined, {
                     disableRetry: true,
                 });
                 if (ret.response?.result === 0 && ret.response?.contents?.airconId) {
-                    this.log.info(`Detected local API for ${address}: ${candidate.useHttps ? "https" : "http"}`);
-                    return {
-                        useHttps: candidate.useHttps,
-                    };
+                    this.log.info(
+                        `${device.name}: Detected local API for ${device.airconAddress}: ${useHttps ? "https" : "http"}`,
+                    );
+                    return;
                 }
             } catch (error) {
+                if (this.stopping) {
+                    throw error;
+                }
                 this.log.debug(
-                    `Device probe failed for ${address} via ${candidate.useHttps ? "https" : "http"}: ${error}`,
+                    `${device.name}: Device probe failed for ${device.airconAddress} via ${useHttps ? "https" : "http"}: ${error}`,
                 );
             }
         }
 
-        throw new Error(`Unable to detect local API mode for device ${address}`);
+        throw new Error(`Unable to detect local API mode for device ${device.airconAddress}`);
     }
 
     /**
@@ -718,12 +768,20 @@ class MHIWFRac extends utils.Adapter {
      * @param {object} device device the request goes to
      * @param {() => Promise<any>} fn the request
      */
-    serialize(device, fn) {
-        const run = device.queue.then(fn, fn);
+    queue(device, fn) {
+        // Check when the callback starts, so work queued before unload is skipped as well.
+        const execute = () => {
+            if (this.stopping) {
+                return;
+            }
+            return fn();
+        };
+        const run = device.queue.then(execute, execute);
         device.queue = run.catch(() => {});
         return run;
     }
 
+    // Request helpers propagate errors. updateDevice() and setStateVal() own error handling and state transitions.
     async update_account_info(device) {
         //Update the account info on the airco (sets to operator id of the device)
         const contents = {
@@ -732,129 +790,127 @@ class MHIWFRac extends utils.Adapter {
             remote: 0,
             timezone: TIMEZONE,
         };
-        await this.serialize(device, () => this._postConnection(device, COMMAND_UPDATE_ACCOUNT_INFO, contents)).catch(
-            error => this.errorHandler(device, `Failed to update account info on device! | ${error}`),
-        );
+        await this._postConnection(device, COMMAND_UPDATE_ACCOUNT_INFO, contents);
     }
 
     /**
-     * Registers a device; returns the registered device or null if it could not be reached
+     * Connects and registers a configured device. Errors propagate so the next update retries initialization.
+     * Called inside the device queue; request helpers must not enqueue themselves.
      *
-     * @param {string} address IP address or host name
-     * @param {string} name name from the configuration
-     * @param {boolean} [retry] retry of a device that failed before - log failures at debug level only
+     * @param {Device} device
      */
-    async register(address, name, retry = false) {
-        const device = new Device(this.log);
-        device.name = name;
-        device.airconAddress = address;
-        const fail = msg => (retry ? this.log.debug(`${name}: ${msg}`) : this.errorHandler(device, msg));
-
-        try {
-            Object.assign(device, await this.detectDeviceConnection(address));
-
-            await this._postConnection(device, COMMAND_GET_DEVICE_INFO)
-                .then(async ret => {
-                    if (ret.error === "") {
-                        this.log.debug(`Register(${address}) | return: ${JSON.stringify(ret)}`);
-                        device.airconId = ret.response.contents.airconId;
-                        device.airconApMode = ret.response.contents.apMode;
-                        device.airconMac = ret.response.contents.macAddress;
-                        device.online = true;
-                        this.devices[device.airconId] = device;
-
-                        await this.update_account_info(device);
-                    } else {
-                        fail(`Failed to register device! | ${JSON.stringify(ret)}`);
-                    }
-                })
-                .catch(error => fail(`Failed to register device! | ${error}`));
-        } catch (error) {
-            fail(`Failed to detect local API mode during registration! | ${error}`);
+    async connectDevice(device) {
+        await this.detectDeviceConnection(device);
+        const ret = await this._postConnection(device, COMMAND_GET_DEVICE_INFO);
+        const contents = ret.response?.contents;
+        if (!contents?.airconId || !contents.macAddress) {
+            throw new Error(`Invalid ${COMMAND_GET_DEVICE_INFO} response: ${JSON.stringify(ret.response)}`);
         }
-        return device.airconId && this.devices[device.airconId] === device ? device : null;
+        device.airconId = contents.airconId;
+        device.airconApMode = contents.apMode;
+        device.airconMac = contents.macAddress;
+        await this.initIOBStates(device);
+        await this.update_account_info(device);
+        this.log.info(`${device.name}: Connected successfully to ${device.airconAddress}`);
     }
 
-    errorHandler(device, error) {
-        this.log.error(`${device.name}: ${error}`);
-        this.setOnlineState(device, false);
+    async deviceReady(device) {
+        if (this.stopping) {
+            return;
+        }
+        device.status = Device.STATUS.READY;
+        if (device.offlineSince) {
+            const minutes = Math.round((Date.now() - device.offlineSince) / 60000);
+            this.log.info(`${device.name}: reachable again after ${minutes} min`);
+            device.offlineSince = 0;
+        }
+        await this.setOnlineState(device, true);
+    }
+
+    async errorHandler(device, error) {
+        if (this.stopping) {
+            return;
+        }
+        // API errors carry the result in cause; HTTP errors carry it in response.data.
+        const result = error.cause?.result ?? error.response?.data?.result;
+        // A device remains disconnected until the complete initialization succeeds.
+        const initializationFailed = device.status === Device.STATUS.DISCONNECTED;
+        // Result 2 can indicate a missing account, so registration needs to be repeated.
+        const accountMayBeMissing = result === 2;
+
+        if (initializationFailed || accountMayBeMissing) {
+            // Retry the full connection and registration sequence on the next update.
+            device.status = Device.STATUS.DISCONNECTED;
+        } else {
+            // The device was initialized; retry polling without registering again.
+            device.status = Device.STATUS.OFFLINE;
+        }
+        const message = `${device.name}: ${error}`;
+        if (device.offlineSince) {
+            this.log.debug(message);
+        } else {
+            device.offlineSince = Date.now();
+            this.log.error(`${message} - further failures are logged at debug level until the device answers again`);
+        }
+        await this.setOnlineState(device, false);
         this.updateConnectionInfo();
     }
 
-    /**
-     * Polling errors: log only the start of an outage, further failed polls go to debug
-     * (an unreachable module would otherwise log an error every interval).
-     *
-     * @param {object} device - device that failed
-     * @param {string} error - error message
-     */
-    pollErrorHandler(device, error) {
-        if (device.offlineSince) {
-            this.log.debug(`${device.name}: ${error}`);
-            this.setOnlineState(device, false);
-            this.updateConnectionInfo();
+    async setOnlineState(device, online) {
+        if (this.stopping && online) {
             return;
         }
-        device.offlineSince = Date.now();
-        this.errorHandler(device, `${error} - further failures are logged at debug level until the device answers again`);
-    }
-
-    setOnlineState(device, online) {
         if (device) {
+            device.online = online;
             const airconChannel = this.name2id(device.airconId);
-            if (airconChannel) {
-                device.online = online;
-                this.setState(`${airconChannel}.online`, online, true);
+            if (airconChannel && device.statesCreated) {
+                const id = `${airconChannel}.online`;
+                await this.setState(id, online, true).catch(e =>
+                    this.log.error(`${device.name}: Could not set ${id}: ${e}`),
+                );
             }
         }
     }
 
     updateConnectionInfo() {
+        if (this.stopping) {
+            return;
+        }
         const enabledDevices = this.config.devices.filter(d => d["enabled"]).length;
-        const onlineDevices = Object.values(this.devices).filter(d => d.online).length;
+        const onlineDevices = this.devices.filter(d => d.online).length;
 
         this.setState("info.connection", enabledDevices == onlineDevices, true);
     }
 
     async getDataFromDevice(device) {
-        const contents = {
+        const ret = await this._postConnection(device, COMMAND_GET_AIRCON_STAT, {
             [KEY_AIRCON_ID]: device.airconId,
-        };
-        await this.serialize(device, () => this._postConnection(device, COMMAND_GET_AIRCON_STAT, contents))
-            .then(ret => {
-                if (ret.error === "") {
-                    device.acCoder.fromBase64(device.airconStat, ret.response.contents.airconStat);
-                    this.log.debug(`getDataFromDevice | AirconStat::${JSON.stringify(device.airconStat)}`);
-                    device.firmwareVersion_wireless = ret.response.contents.wireless.firmVer;
-                    device.firmwareVersion_mcu = ret.response.contents.mcu.firmVer;
-                    device.firmwareType = ret.response.contents.firmType;
-                    device.connected_accounts = ret.response.contents.numOfAccount;
-                    device.ledStat = ret.response.contents.ledStat;
-                    device.autoHeating = ret.response.contents.autoHeating;
-                    device.online = true;
-                    if (device.offlineSince) {
-                        const minutes = Math.round((Date.now() - device.offlineSince) / 60000);
-                        this.log.info(`${device.name}: reachable again after ${minutes} min`);
-                        delete device.offlineSince;
-                    }
-                }
-            })
-            .catch(error => this.pollErrorHandler(device, `Could not get Data: ${error}`));
+        });
+        const contents = ret.response?.contents;
+        if (typeof contents?.airconStat !== "string") {
+            throw new Error(`Invalid ${COMMAND_GET_AIRCON_STAT} response: ${JSON.stringify(ret.response)}`);
+        }
+        device.acCoder.fromBase64(device.airconStat, contents.airconStat);
+        this.log.debug(`${device.name}: getDataFromDevice | AirconStat::${JSON.stringify(device.airconStat)}`);
+        device.firmwareVersion_wireless = contents.wireless?.firmVer ?? device.firmwareVersion_wireless;
+        device.firmwareVersion_mcu = contents.mcu?.firmVer ?? device.firmwareVersion_mcu;
+        device.firmwareType = contents.firmType ?? device.firmwareType;
+        device.connected_accounts = contents.numOfAccount ?? device.connected_accounts;
+        device.ledStat = contents.ledStat ?? device.ledStat;
+        device.autoHeating = contents.autoHeating ?? device.autoHeating;
     }
 
     async sendDataToDevice(device) {
-        const contents = {
+        this.log.debug(`${device.name}: sendDataToDevice | AirconStat::${JSON.stringify(device.airconStat)}`);
+        const ret = await this._postConnection(device, COMMAND_SET_AIRCON_STAT, {
             [KEY_AIRCON_ID]: device.airconId,
             [KEY_AIRCON_STAT]: device.acCoder.toBase64(device.airconStat),
-        };
-
-        await this.serialize(device, () => this._postConnection(device, COMMAND_SET_AIRCON_STAT, contents))
-            .then(ret => {
-                if (ret.error === "") {
-                    device.acCoder.fromBase64(device.airconStat, ret.response.contents.airconStat);
-                }
-            })
-            .catch(error => this.errorHandler(device, `Could not send Data: ${error}`));
+        });
+        const airconStat = ret.response?.contents?.airconStat;
+        if (typeof airconStat !== "string") {
+            throw new Error(`Invalid ${COMMAND_SET_AIRCON_STAT} response: ${JSON.stringify(ret.response)}`);
+        }
+        device.acCoder.fromBase64(device.airconStat, airconStat);
     }
 
     name2id(pName) {

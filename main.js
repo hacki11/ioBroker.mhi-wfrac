@@ -12,7 +12,7 @@ const axiosRetry = require("axios-retry").default;
 axiosRetry(axios, {
     retries: 4,
     retryDelay: retryCount => {
-        return retryCount * 2000;
+        return retryCount * 3000;
     },
     shouldResetTimeout: true,
     retryCondition: error => error.code !== "ERR_CANCELED", // Retry all failures except canceled requests.

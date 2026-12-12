@@ -157,6 +157,7 @@ describe("simulated device availability", () => {
         assert.equal(count(requests, "updateAccountInfo"), 1);
         assert.equal(count(requests, "getAirconStat"), 1);
         assert.equal(adapter.states["unit.online"].value, true);
+        assert.equal(adapter.states["unit.unreachable"].value, false);
         assert.equal(adapter.states["unit.targetTemperature"].value, 24);
         assert.equal(adapter.states["info.connection"].value, true);
     });
@@ -174,6 +175,7 @@ describe("simulated device availability", () => {
         await nextPoll(adapter);
         assert.equal(device.status, Device.STATUS.OFFLINE);
         assert.equal(adapter.states["unit.online"].value, false);
+        assert.equal(adapter.states["unit.unreachable"].value, true);
         assert.equal(adapter.states["info.connection"].value, false);
         await nextPoll(adapter);
         assert.equal(device.status, Device.STATUS.OFFLINE);
@@ -184,6 +186,7 @@ describe("simulated device availability", () => {
         await nextPoll(adapter);
         assert.equal(device.status, Device.STATUS.READY);
         assert.equal(adapter.states["unit.online"].value, true);
+        assert.equal(adapter.states["unit.unreachable"].value, false);
         assert.equal(adapter.states["unit.ledStatus"].value, 0);
         assert.equal(adapter.states["info.connection"].value, true);
         assert.equal(count(requests, "updateAccountInfo"), 1);
@@ -205,6 +208,7 @@ describe("simulated device availability", () => {
         first.online = true;
         await nextPoll(adapter);
         assert.equal(adapter.states["unit.online"].value, true);
+        assert.equal(adapter.states["unit.unreachable"].value, false);
         assert.equal(adapter.states["info.connection"].value, true);
 
         first.online = false;
@@ -368,6 +372,7 @@ describe("device lifecycle", () => {
         assert.equal(device.status, Device.STATUS.READY);
         assert.equal(device.online, true);
         assert.equal(adapter.states["unit.online"].value, false);
+        assert.equal(adapter.states["unit.unreachable"].value, false);
         assert.equal(adapter.states["unit.targetTemperature"].value, 24);
         assert.equal(adapter.messages.error.length, 1);
         assert.match(adapter.messages.error[0], /AC: Could not set unit\.online: Error: online state write failed/);
@@ -376,6 +381,7 @@ describe("device lifecycle", () => {
         fail = false;
         await adapter.updateDevice(device);
         assert.equal(adapter.states["unit.online"].value, true);
+        assert.equal(adapter.states["unit.unreachable"].value, false);
         assert.deepEqual(onlineWrites, [true, true]);
     });
 
@@ -564,6 +570,7 @@ describe("queued state changes", () => {
         assert.equal(adapter.requestController.signal.aborted, true);
         assert.equal(device.online, false);
         assert.equal(adapter.states["unit.online"].value, false);
+        assert.equal(adapter.states["unit.unreachable"].value, true);
         assert.equal(adapter.states["info.connection"].value, false);
         assert.equal(adapter.timers.length, 0);
         assert.equal(count(requests, "setAirconStat"), 0);
@@ -591,6 +598,7 @@ describe("queued state changes", () => {
 
         assert.equal(adapter.devices[0].online, false);
         assert.equal(adapter.states["unit.online"].value, false);
+        assert.equal(adapter.states["unit.unreachable"].value, true);
         assert.equal(adapter.states["info.connection"].value, false);
         assert.equal(adapter.timers.length, 0);
     });
@@ -729,5 +737,30 @@ describe("firmware-dependent API", () => {
         device.firmwareVersion_wireless = "054";
         device.firmwareVersion_mcu = "999";
         assert.equal(device.getApiVer(), "2.0");
+    });
+});
+
+
+describe("device reachability states", () => {
+    it("creates the new role while retaining the legacy online state", async () => {
+        const { adapter } = createAdapter();
+        const device = addDevice(adapter);
+        await adapter.updateDevice(device);
+        assert.equal(adapter.objects["unit.online"].common.role, "indicator.reachable");
+        assert.equal(adapter.objects["unit.unreachable"].common.role, "indicator.maintenance.unreach");
+        assert.equal(adapter.objects["unit.unreachable"].common.write, false);
+        assert.equal(adapter.states["unit.unreachable"].ack, true);
+    });
+
+    it("resets persisted reachability states at startup", async () => {
+        const { adapter } = createAdapter();
+        adapter.getStatesOf = callback => callback(null, [
+            { _id: "mhi-wfrac.0.unit.online" },
+            { _id: "mhi-wfrac.0.unit.unreachable" },
+        ]);
+        adapter.resetConnectionState();
+        await Promise.resolve();
+        assert.deepEqual(adapter.states["mhi-wfrac.0.unit.online"], { value: false, ack: true });
+        assert.deepEqual(adapter.states["mhi-wfrac.0.unit.unreachable"], { value: true, ack: true });
     });
 });

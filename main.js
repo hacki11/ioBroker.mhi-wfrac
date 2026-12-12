@@ -83,6 +83,8 @@ class MHIWFRac extends utils.Adapter {
                 for (const state of states) {
                     if (state._id.endsWith("online")) {
                         this.setState(state._id, false, true);
+                    } else if (state._id.endsWith(".unreachable")) {
+                        this.setState(state._id, true, true);
                     }
                 }
             }
@@ -576,6 +578,18 @@ class MHIWFRac extends utils.Adapter {
             native: { airconId: airconId },
         });
         this.subscribeStates(`${airconChannel}.online`);
+        await this.setObjectNotExistsAsync(`${airconChannel}.unreachable`, {
+            type: "state",
+            common: {
+                name: "Device Unreachable",
+                type: "boolean",
+                role: "indicator.maintenance.unreach",
+                read: true,
+                write: false,
+                def: true,
+            },
+            native: { airconId: airconId },
+        });
         device.statesCreated = true;
     }
 
@@ -913,6 +927,7 @@ class MHIWFRac extends utils.Adapter {
     }
 
     async setOnlineState(device, online) {
+        // on stopping, only setting online to false is allowed
         if (this.stopping && online) {
             return;
         }
@@ -920,10 +935,15 @@ class MHIWFRac extends utils.Adapter {
             device.online = online;
             const airconChannel = this.name2id(device.airconId);
             if (airconChannel && device.statesCreated) {
-                const id = `${airconChannel}.online`;
-                await this.setState(id, online, true).catch(e =>
-                    this.log.error(`${device.name}: Could not set ${id}: ${e}`),
-                );
+                for (const [state, value] of [
+                    ["online", online],
+                    ["unreachable", !online],
+                ]) {
+                    const id = `${airconChannel}.${state}`;
+                    await this.setState(id, value, true).catch(e =>
+                        this.log.error(`${device.name}: Could not set ${id}: ${e}`),
+                    );
+                }
             }
         }
     }

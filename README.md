@@ -30,6 +30,7 @@ Thank you very much for your work - It really helped me a lot.
     ### **WORK IN PROGRESS**
 -->
 ### **WORK IN PROGRESS**
+- (hacki11) Add an inverted `unreachable` state with role `indicator.maintenance.unreach`, keeping `online` for compatibility
 - (Helmut21, hacki11) Add account API V2 support for November 2026 firmware: WF-RAC 010/142, WF-RAC-HTTPS 033/222, and WCBN4612L 054/999 (wireless/MCU versions) based on the ([reference](https://github.com/blues-sechseck/Mitsubishi-WF-RAC-Integration/blob/main/docs/wf-rac-module-reference.md#account-management-v2-firmware-from-november-2026)).
 - (hacki11) Automatically select the account API version and re-register when a firmware update changes it during runtime
 - (Diet1976, hacki11) Fix: the configured retries (axios-retry) never happened - a single failed request set the device offline (#34)

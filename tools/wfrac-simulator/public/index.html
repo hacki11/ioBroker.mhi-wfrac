@@ -1,0 +1,316 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="utf-8" />
+        <meta
+            name="viewport"
+            content="width=device-width, initial-scale=1"
+        />
+        <title>WF-RAC simulator</title>
+        <style>
+            :root {
+                color-scheme: dark;
+                font:
+                    16px system-ui,
+                    sans-serif;
+                background: #101923;
+                color: #e6edf3;
+            }
+            body {
+                max-width: 1050px;
+                margin: auto;
+                padding: 28px;
+            }
+            h1 {
+                margin-bottom: 5px;
+            }
+            p {
+                color: #adbdcc;
+            }
+            section {
+                background: #192633;
+                padding: 22px;
+                border-radius: 12px;
+                margin: 20px 0;
+            }
+            .controls {
+                display: flex;
+                flex-wrap: wrap;
+                gap: 16px;
+                align-items: end;
+            }
+            label {
+                display: grid;
+                gap: 6px;
+            }
+            input,
+            select,
+            button,
+            textarea {
+                font: inherit;
+                color: inherit;
+                background: #263a4c;
+                border: 1px solid #557086;
+                border-radius: 6px;
+                padding: 9px;
+            }
+            button {
+                cursor: pointer;
+            }
+            button:hover {
+                background: #35566d;
+            }
+            input[type="number"] {
+                width: 110px;
+            }
+            pre {
+                overflow: auto;
+                max-height: 430px;
+                white-space: pre-wrap;
+                overflow-wrap: anywhere;
+                font-size: 13px;
+            }
+            textarea {
+                box-sizing: border-box;
+                width: 100%;
+                min-height: 140px;
+            }
+            #error {
+                color: #ffb3ab;
+                min-height: 24px;
+            }
+            .badge {
+                color: #88e0b0;
+            }
+        </style>
+    </head>
+    <body>
+        <h1>WF-RAC simulator</h1>
+        <p id="identity">Connecting…</p>
+        <div
+            id="error"
+            role="alert"
+        ></div>
+        <section>
+            <h2>Connection and firmware</h2>
+            <div class="controls">
+                <label>Firmware profile<select id="profile"></select></label
+                ><button id="firmware">Apply firmware</button>
+                <label
+                    >Availability<select id="availability">
+                        <option value="online">Online</option>
+                        <option value="refused">Offline — refuse connections</option>
+                        <option value="timeout">Offline — hold requests</option>
+                    </select></label
+                ><button id="connection">Apply availability</button>
+            </div>
+            <p>
+                Firmware changes retain MAC, settings, and accounts. Use a same-family profile to simulate an upgrade.
+            </p>
+        </section>
+        <section>
+            <h2>Air conditioner</h2>
+            <div class="controls">
+                <label
+                    >Power<select id="power">
+                        <option value="false">Off</option>
+                        <option value="true">On</option>
+                    </select></label
+                >
+                <label
+                    >Mode<select id="mode">
+                        <option value="0">Auto</option>
+                        <option value="1">Cool</option>
+                        <option value="2">Heat</option>
+                        <option value="3">Fan</option>
+                        <option value="4">Dry</option>
+                    </select></label
+                >
+                <label
+                    >Target °C<input
+                        id="targetTemperature"
+                        type="number"
+                        min="16"
+                        max="30"
+                        step="0.5"
+                /></label>
+                <label
+                    >Fan speed (0 = auto)<input
+                        id="fanSpeed"
+                        type="number"
+                        min="0"
+                        max="4"
+                /></label>
+                <label
+                    >Vertical swing (0 = auto)<input
+                        id="swingUD"
+                        type="number"
+                        min="0"
+                        max="4"
+                /></label>
+                <label
+                    >Horizontal swing (0 = auto)<input
+                        id="swingLR"
+                        type="number"
+                        min="0"
+                        max="7"
+                /></label>
+                <button id="settings">Apply settings</button>
+            </div>
+            <p>Changes here simulate another remote control. Sensor readings use the fixed baseline fixture.</p>
+        </section>
+        <section>
+            <h2>Failures and accounts</h2>
+            <div class="controls">
+                <label
+                    >Result for next request<input
+                        id="result"
+                        type="number"
+                        min="0"
+                        max="3600"
+                        value="2" /></label
+                ><button id="reject">Inject result</button> <button id="accounts">Clear accounts</button
+                ><button id="clear">Clear request log</button>
+            </div>
+            <pre id="status"></pre>
+        </section>
+        <section>
+            <h2>Repeatable scenario</h2>
+            <p>Times are milliseconds from Run. This example simulates an HTTPS firmware upgrade with a reboot.</p>
+            <textarea
+                id="scenario"
+                spellcheck="false"
+            >
+[
+  {"afterMs": 0, "control": {"profile": "https-v1", "availability": "online"}},
+  {"afterMs": 20000, "control": {"availability": "refused"}},
+  {"afterMs": 40000, "control": {"profile": "https-v2", "availability": "online"}}
+]</textarea
+            >
+            <div class="controls">
+                <button id="run">Run scenario</button><button id="cancel">Cancel scenario</button>
+            </div>
+        </section>
+        <section>
+            <h2>
+                Requests
+                <span
+                    id="count"
+                    class="badge"
+                ></span>
+            </h2>
+            <pre id="requests"></pre>
+        </section>
+        <script>
+            const el = id => document.getElementById(id);
+            let initialized = false;
+            const pendingEdits = new Set();
+            for (const id of [
+                "profile",
+                "availability",
+                "power",
+                "mode",
+                "targetTemperature",
+                "fanSpeed",
+                "swingUD",
+                "swingLR",
+            ]) {
+                el(id).oninput = () => pendingEdits.add(id);
+            }
+            function syncField(id, value) {
+                const field = el(id);
+                if (!pendingEdits.has(id) && document.activeElement !== field) {
+                    field.value = String(value);
+                }
+            }
+            async function api(url, method = "GET", body) {
+                const response = await fetch(url, {
+                    method,
+                    headers: { "Content-Type": "application/json" },
+                    body: body === undefined ? undefined : JSON.stringify(body),
+                });
+                const data = await response.json();
+                if (!response.ok) throw new Error(data.error || response.statusText);
+                return data;
+            }
+            function show(data) {
+                if (!initialized) {
+                    for (const [name, profile] of Object.entries(data.profiles)) {
+                        const option = document.createElement("option");
+                        option.value = name;
+                        option.textContent = `${name} (${profile.wireless}/${profile.mcu}, API ${profile.writeApi})`;
+                        el("profile").append(option);
+                    }
+                }
+                syncField("profile", data.profile);
+                syncField("availability", data.availability);
+                for (const [key, value] of Object.entries(data.state)) syncField(key, value);
+                initialized = true;
+                el("identity").textContent =
+                    `MAC ${data.mac} · ${data.profile} · ${data.firmware.transport.toUpperCase()} :${data.devicePort} · ${data.availability}`;
+                el("status").textContent = JSON.stringify(
+                    {
+                        state: data.state,
+                        accounts: data.accounts,
+                        nextResult: data.nextResult,
+                        expires: data.expires,
+                        scenarioError: data.lastScenarioError,
+                    },
+                    null,
+                    2,
+                );
+                el("count").textContent = data.requests.length;
+                el("requests").textContent = [...data.requests]
+                    .reverse()
+                    .map(entry => JSON.stringify(entry, null, 2))
+                    .join("\n\n");
+            }
+            function action(id, fn) {
+                el(id).onclick = async () => {
+                    try {
+                        el("error").textContent = "";
+                        await fn();
+                    } catch (error) {
+                        el("error").textContent = error.message;
+                    }
+                };
+            }
+            async function control(patch) {
+                const data = await api("/api/control", "POST", patch);
+                for (const key of Object.keys(patch.state ?? {})) pendingEdits.delete(key);
+                for (const key of ["profile", "availability"]) {
+                    if (key in patch) pendingEdits.delete(key);
+                }
+                show(data);
+            }
+            action("firmware", () => control({ profile: el("profile").value }));
+            action("connection", () => control({ availability: el("availability").value }));
+            action("settings", () =>
+                control({
+                    state: {
+                        power: el("power").value === "true",
+                        mode: Number(el("mode").value),
+                        targetTemperature: Number(el("targetTemperature").value),
+                        fanSpeed: Number(el("fanSpeed").value),
+                        swingUD: Number(el("swingUD").value),
+                        swingLR: Number(el("swingLR").value),
+                    },
+                }),
+            );
+            action("reject", () => control({ nextResult: Number(el("result").value) }));
+            action("accounts", () => control({ clearAccounts: true }));
+            action("clear", () => control({ clearLog: true }));
+            action("run", () => api("/api/scenario", "POST", { steps: JSON.parse(el("scenario").value) }));
+            action("cancel", () => api("/api/scenario", "DELETE"));
+            async function refresh() {
+                try {
+                    show(await api("/api/status"));
+                } catch (error) {
+                    el("error").textContent = error.message;
+                }
+            }
+            refresh();
+            setInterval(refresh, 1500);
+        </script>
+    </body>
+</html>

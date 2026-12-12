@@ -1,0 +1,50 @@
+{
+    "wfrac-v1": {
+        "firmType": "WF-RAC",
+        "wireless": "010",
+        "mcu": "131",
+        "model": 0,
+        "transport": "http",
+        "writeApi": "1.0"
+    },
+    "wfrac-v2": {
+        "firmType": "WF-RAC",
+        "wireless": "010",
+        "mcu": "142",
+        "model": 0,
+        "transport": "http",
+        "writeApi": "2.0"
+    },
+    "https-v1": {
+        "firmType": "WF-RAC-HTTPS",
+        "wireless": "025",
+        "mcu": "200",
+        "model": 1,
+        "transport": "https",
+        "writeApi": "1.0"
+    },
+    "https-v2": {
+        "firmType": "WF-RAC-HTTPS",
+        "wireless": "033",
+        "mcu": "222",
+        "model": 1,
+        "transport": "https",
+        "writeApi": "2.0"
+    },
+    "zt-v1": {
+        "firmType": "WCBN4612L",
+        "wireless": "039",
+        "mcu": "999",
+        "model": 3,
+        "transport": "https",
+        "writeApi": "1.0"
+    },
+    "zt-v2": {
+        "firmType": "WCBN4612L",
+        "wireless": "054",
+        "mcu": "999",
+        "model": 3,
+        "transport": "https",
+        "writeApi": "2.0"
+    }
+}

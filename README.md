@@ -62,6 +62,10 @@ Thank you very much for your work - It really helped me a lot.
 
 [Older changelogs can be found there](CHANGELOG_OLD.md)
 
+## Development
+
+Use the [local WF-RAC simulator](tools/wfrac-simulator/README.md) to test different firmware versions, offline devices, and runtime firmware upgrades in the devcontainer.
+
 ## License
 MIT License
 

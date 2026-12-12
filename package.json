@@ -63,6 +63,8 @@
   ],
   "scripts": {
     "test:js": "mocha --config test/mocharc.custom.json \"{!(node_modules|test)/**/*.test.js,*.test.js,test/**/test!(PackageFiles|Startup).js}\"",
+    "simulator": "node tools/wfrac-simulator/simulator.js",
+    "test:simulator": "mocha --config test/mocharc.custom.json \"tools/wfrac-simulator/*.test.js\"",
     "test:package": "mocha test/package --exit",
     "test:integration": "mocha test/integration --exit",
     "test": "npm run test:js && npm run test:package",

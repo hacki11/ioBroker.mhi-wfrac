@@ -36,3 +36,28 @@ services:
         ports:
             # Port will be forwarded in the devcontainer
             - 80
+    # Optional protocol simulators: docker compose --profile simulator up -d --build
+    wfrac-legacy: &wfrac-simulator
+        build: ../tools/wfrac-simulator
+        profiles: [simulator]
+        environment:
+            SIM_PROFILE: wfrac-v1
+            SIM_MAC: "020000000001"
+        ports:
+            - "127.0.0.1:8181:8080"
+
+    wfrac-v2:
+        <<: *wfrac-simulator
+        environment:
+            SIM_PROFILE: https-v2
+            SIM_MAC: "020000000002"
+        ports:
+            - "127.0.0.1:8182:8080"
+
+    wfrac-zt:
+        <<: *wfrac-simulator
+        environment:
+            SIM_PROFILE: zt-v2
+            SIM_MAC: "020000000003"
+        ports:
+            - "127.0.0.1:8183:8080"

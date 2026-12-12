@@ -44,14 +44,18 @@ class TestAdapter {
     }
 }
 
-/** @param {(request: any, url: string, options: any) => Promise<any>} [respond] */
+/**
+ * @param {(request: any, url: string, options: any) => Promise<any>} [respond]
+ * @param {any} [axiosTransport]
+ */
 function createAdapter(
     respond = async request => ({ result: 0, contents: request.command === "getDeviceInfo" ? info : status }),
+    axiosTransport = undefined,
 ) {
     const requests = [];
     const create = proxyquire("./main.js", {
         "@iobroker/adapter-core": { Adapter: TestAdapter },
-        axios: {
+        axios: axiosTransport ?? {
             post: async (url, data, options) => {
                 requests.push({ url, data, options });
                 return { data: await respond(data, url, options) };
@@ -762,5 +766,42 @@ describe("device reachability states", () => {
         await Promise.resolve();
         assert.deepEqual(adapter.states["mhi-wfrac.0.unit.online"], { value: false, ack: true });
         assert.deepEqual(adapter.states["mhi-wfrac.0.unit.unreachable"], { value: true, ack: true });
+    });
+});
+
+
+describe("adapter with the standalone simulator", function () {
+    this.timeout(10000);
+    it("initializes, recovers from an outage, and registers V2 after a runtime upgrade over HTTPS", async () => {
+        const { Simulator } = require("./tools/wfrac-simulator/simulator.js");
+        const simulator = new Simulator({ profile: "https-v1", devicePort: 0, controlPort: 0 });
+        const { adapter } = createAdapter(undefined, require("axios").create({ proxy: false }));
+        const device = addDevice(adapter, "127.0.0.1");
+        adapter.buildDeviceUrl = (connection, command) =>
+            `${connection.useHttps ? "https" : "http"}://127.0.0.1:${simulator.devicePort}/beaver/command/${command}`;
+        try {
+            await simulator.start();
+            await adapter.updateDevice(device);
+            assert.equal(device.status, Device.STATUS.READY);
+            assert.equal(device.registeredApiVer, "1.0");
+            assert.equal(device.firmwareVersion_mcu, "200");
+            await simulator.control({ availability: "refused" });
+            await adapter.updateDevice(device);
+            assert.equal(device.status, Device.STATUS.OFFLINE);
+            assert.equal(adapter.states[`${simulator.mac}.unreachable`].value, true);
+            await simulator.control({ profile: "https-v2", availability: "online" });
+            await adapter.updateDevice(device);
+            assert.equal(device.status, Device.STATUS.READY);
+            assert.equal(device.registeredApiVer, "2.0");
+            assert.equal(device.firmwareVersion_mcu, "222");
+            assert.equal(adapter.states[`${simulator.mac}.unreachable`].value, false);
+            await adapter.setStateVal(`mhi-wfrac.0.${simulator.mac}.power`, { val: true });
+            assert.equal(simulator.state.power, true);
+            const registration = simulator.requests.filter(entry => entry.request.command === "updateAccountInfo");
+            assert.deepEqual(registration.map(entry => entry.request.apiVer), ["1.0", "2.0"]);
+            assert.equal(registration[1].request.operatorId, simulator.mac);
+        } finally {
+            await simulator.stop();
+        }
     });
 });

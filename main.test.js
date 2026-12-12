@@ -239,7 +239,7 @@ describe("simulated device availability", () => {
         assert.equal(device.status, Device.STATUS.DISCONNECTED);
         assert.equal(device.online, false);
         assert.equal(device.statesCreated, true);
-        assert.equal(count(requests, "updateAccountInfo"), 1);
+        assert.equal(count(requests, "updateAccountInfo"), 0);
         allowStatus.resolve(undefined);
         await startup;
         assert.equal(device.status, Device.STATUS.READY);
@@ -412,6 +412,7 @@ describe("queued state changes", () => {
         device.airconId = "unit";
         device.status = Device.STATUS.READY;
         device.statesCreated = true;
+        device.registeredApiVer = "1.0";
         device.airconStat.presetTemp = 24;
         device.airconStat.operation = false;
         device.acCoder.toBase64 = stat => JSON.stringify(stat);
@@ -618,5 +619,115 @@ describe("queued state changes", () => {
         assert.equal(adapter.timers.length, 0);
         assert.equal(adapter.devices[0].online, false);
         assert.deepEqual(adapter.messages.error, []);
+    });
+});
+
+
+describe("firmware-dependent API", () => {
+    it("selects the write version from current firmware on every call", () => {
+        const { adapter } = createAdapter();
+        const device = addDevice(adapter);
+        assert.equal(device.getApiVer(), "1.0");
+        for (const [mcu, expected] of [
+            ["139", "1.0"], ["140", "2.0"], ["199", "2.0"], ["200", "1.0"],
+            ["219", "1.0"], ["220", "2.0"], ["299", "2.0"], ["300", "1.0"],
+            ["unknown", "1.0"], ["", "1.0"], ["222x", "1.0"],
+        ]) {
+            device.firmwareVersion_mcu = mcu;
+            assert.equal(device.getApiVer(), expected, mcu);
+        }
+        device.airconStat.modelNoRaw = 3;
+        device.firmwareVersion_mcu = "222";
+        device.firmwareVersion_wireless = "039";
+        assert.equal(device.getApiVer(), "1.0");
+        device.firmwareVersion_wireless = "040";
+        assert.equal(device.getApiVer(), "2.0");
+    });
+
+    it("reads firmware before registering a V2 device and keeps reads on V1", async () => {
+        const { adapter, requests } = createAdapter(async request => ({
+            result: 0,
+            contents: request.command === "getDeviceInfo" ? info : { ...status, mcu: { firmVer: "222" } },
+        }));
+        const device = addDevice(adapter);
+        await adapter.updateDevice(device);
+        assert.equal(device.status, Device.STATUS.READY);
+        const commands = requests.map(request => request.data.command);
+        assert.ok(commands.indexOf("getAirconStat") < commands.indexOf("updateAccountInfo"));
+        const registration = requests.find(request => request.data.command === "updateAccountInfo").data;
+        assert.equal(registration.apiVer, "2.0");
+        assert.equal(registration.operatorId, info.macAddress);
+        assert.equal(registration.contents.accountId, info.macAddress);
+        for (const { data } of requests.filter(request => request.data.command.startsWith("get"))) {
+            assert.equal(data.apiVer, "1.0");
+            assert.equal(data.operatorId, "d2bc4571-1cea-4858-b0f2-34c18bef1901");
+            assert.equal(Object.hasOwn(data, "opemode"), false);
+        }
+        await adapter.sendDataToDevice(device);
+        const write = requests.at(-1).data;
+        assert.equal(write.apiVer, "2.0");
+        assert.equal(write.operatorId, info.macAddress);
+        assert.equal(write.opemode, 0);
+        assert.equal(write.deviceId, registration.deviceId);
+    });
+
+    it("re-registers after a runtime firmware upgrade and retains the format on partial polls", async () => {
+        /** @type {{ airconStat: string, wireless?: { firmVer: string }, mcu?: { firmVer: string } }} */
+        let contents = status;
+        const { adapter, requests } = createAdapter(async request => ({
+            result: 0, contents: request.command === "getDeviceInfo" ? info : contents,
+        }));
+        const device = addDevice(adapter);
+        await adapter.updateDevice(device);
+        await adapter.sendDataToDevice(device);
+        const oldWrite = requests.at(-1).data;
+        assert.equal(oldWrite.apiVer, "1.0");
+        assert.equal(Object.hasOwn(oldWrite, "opemode"), false);
+        contents = { ...status, mcu: { firmVer: "222" } };
+        await adapter.updateDevice(device);
+        assert.equal(device.getApiVer(), "2.0");
+        assert.equal(device.registeredApiVer, "2.0");
+        assert.equal(count(requests, "updateAccountInfo"), 2);
+        contents = { airconStat: STATE };
+        await adapter.updateDevice(device);
+        assert.equal(device.getApiVer(), "2.0");
+        assert.equal(count(requests, "updateAccountInfo"), 2);
+        await adapter.sendDataToDevice(device);
+        assert.equal(requests.at(-1).data.apiVer, "2.0");
+    });
+
+    it("retries a failed V2 registration before marking the upgraded unit ready", async () => {
+        let upgraded = false;
+        let fail = true;
+        const { adapter, requests } = createAdapter(async request => {
+            if (request.command === "updateAccountInfo" && upgraded && fail) throw new Error("timeout");
+            return { result: 0, contents: request.command === "getDeviceInfo" ? info : {
+                ...status, mcu: { firmVer: upgraded ? "222" : "200" },
+            } };
+        });
+        const device = addDevice(adapter);
+        await adapter.updateDevice(device);
+        upgraded = true;
+        await adapter.updateDevice(device);
+        assert.equal(device.status, Device.STATUS.OFFLINE);
+        assert.equal(device.registeredApiVer, "1.0");
+        fail = false;
+        await adapter.updateDevice(device);
+        assert.equal(device.status, Device.STATUS.READY);
+        assert.equal(device.registeredApiVer, "2.0");
+        assert.equal(count(requests, "updateAccountInfo"), 3);
+    });
+
+    it("retains raw model 3 when decoding a ZT status", () => {
+        const { adapter } = createAdapter();
+        const device = addDevice(adapter);
+        const bytes = Buffer.from(STATE, "base64");
+        const offset = bytes[18] * 4 + 21;
+        bytes[offset] = 0x83;
+        device.acCoder.fromBase64(device.airconStat, bytes.toString("base64"));
+        assert.equal(device.airconStat.modelNoRaw, 3);
+        device.firmwareVersion_wireless = "054";
+        device.firmwareVersion_mcu = "999";
+        assert.equal(device.getApiVer(), "2.0");
     });
 });

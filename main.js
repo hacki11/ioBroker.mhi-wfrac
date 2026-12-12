@@ -21,15 +21,10 @@ axiosRetry(axios, {
 const KEY_AIRCON_ID = "airconId";
 const KEY_AIRCON_STAT = "airconStat";
 
-const OPERATORID = "d2bc4571-1cea-4858-b0f2-34c18bef1901";
 const TIMEZONE = "Europe/Berlin";
 const AIRCON_PORT = 51443;
 const AIRCON_DEVICEID = "18547566-315b-4941-bb9b-90cedef4bbb7";
 
-const COMMAND_GET_DEVICE_INFO = "getDeviceInfo";
-const COMMAND_SET_AIRCON_STAT = "setAirconStat";
-const COMMAND_UPDATE_ACCOUNT_INFO = "updateAccountInfo";
-const COMMAND_GET_AIRCON_STAT = "getAirconStat";
 const BEAVER_COMMAND_PATH = "/beaver/command";
 const HTTPS_AGENT = new https.Agent({ rejectUnauthorized: false });
 
@@ -194,7 +189,7 @@ class MHIWFRac extends utils.Adapter {
         } catch (e) {
             // a problem writing ioBroker states says nothing about the device connection - don't set it offline
             this.log.warn(
-                `${device.name}: Error setting ioBroker state! | ${e} | ${JSON.stringify(device.airconStat)}`,
+                `${device.name}: Error setting ioBroker state! | ${e} | \n${JSON.stringify(device.airconStat, null, 2)}`,
             );
         }
     }
@@ -668,17 +663,6 @@ class MHIWFRac extends utils.Adapter {
         }
     }
 
-    async _post(address, cmd, contents) {
-        return this._postConnection(
-            {
-                address,
-                useHttps: false,
-            },
-            cmd,
-            contents,
-        );
-    }
-
     buildDeviceUrl(connection, cmd) {
         const address = connection.airconAddress || connection.address;
         const protocol = connection.useHttps ? "https" : "http";
@@ -686,23 +670,34 @@ class MHIWFRac extends utils.Adapter {
         return `${baseUrl}${BEAVER_COMMAND_PATH}/${cmd}`;
     }
 
-    async _postConnection(device, cmd, contents, options = {}) {
+    /**
+     * @param {Device} device
+     * @param {string} cmd
+     * @param {object | string | undefined} contents
+     * @param {string} apiVer
+     * @param {boolean} [disableRetry]
+     * @param {number} [opemode]
+     */
+    async _postConnection(device, cmd, contents, apiVer, disableRetry = false, opemode = undefined) {
         this.requestController.signal.throwIfAborted();
         const url = this.buildDeviceUrl(device, cmd);
 
         const data = {
-            apiVer: "1.0",
+            apiVer: apiVer,
             command: cmd,
             deviceId: AIRCON_DEVICEID,
-            operatorId: OPERATORID,
+            operatorId: device.getOperatorId(apiVer),
             timestamp: Math.floor(Date.now() / 1000),
         };
+        if (opemode !== undefined) {
+            data["opemode"] = opemode;
+        }
         if (contents !== undefined && contents !== "") {
             data["contents"] = contents;
         }
 
         const ret = { error: "", response: {} };
-        this.log.silly(`${device.name} | req: url:${url}::data: ${cmd}::${JSON.stringify(data)}`);
+        this.log.silly(`${device.name} | req: url:${url}::data: ${cmd}::\n${JSON.stringify(data, null, 2)}`);
 
         await axios
             .post(url, data, {
@@ -711,7 +706,7 @@ class MHIWFRac extends utils.Adapter {
                 httpsAgent: device.useHttps ? HTTPS_AGENT : undefined,
                 // Only override the retry option when retries are disabled: axios-retry merges this object over the
                 // global config, so `retries: undefined` would replace the configured 4 retries and disable them all.
-                ...(options.disableRetry ? { "axios-retry": { retries: 0 } } : {}),
+                ...(disableRetry ? { "axios-retry": { retries: 0 } } : {}),
                 headers: {
                     Connection: "close",
                     "Content-Type": "application/json;charset=UTF-8",
@@ -721,12 +716,9 @@ class MHIWFRac extends utils.Adapter {
             })
             .then(response => {
                 ret.response = response.data;
-                this.log.silly(`${device.name} | ret: ${cmd}::${JSON.stringify(response.data)}`);
-                if (
-                    [COMMAND_SET_AIRCON_STAT, COMMAND_UPDATE_ACCOUNT_INFO].includes(cmd) &&
-                    response.data?.result !== 0
-                ) {
-                    throw new Error(`Device API rejected ${cmd}: ${JSON.stringify(response.data)}`, {
+                this.log.silly(`${device.name} | ret: ${cmd}::\n${JSON.stringify(response.data, null, 2)}`);
+                if (response.data?.result !== 0) {
+                    throw new Error(`Device API rejected ${cmd}: \n${JSON.stringify(response.data, null, 2)}`, {
                         cause: response.data,
                     });
                 }
@@ -739,15 +731,12 @@ class MHIWFRac extends utils.Adapter {
         for (const useHttps of [false, true]) {
             try {
                 device.useHttps = useHttps;
-                const ret = await this._postConnection(device, COMMAND_GET_DEVICE_INFO, undefined, {
-                    disableRetry: true,
-                });
-                if (ret.response?.result === 0 && ret.response?.contents?.airconId) {
-                    this.log.info(
-                        `${device.name}: Detected local API for ${device.airconAddress}: ${useHttps ? "https" : "http"}`,
-                    );
-                    return;
-                }
+                const contents = await this.getDeviceInfo(device, true);
+                this.log.info(
+                    `${device.name}: Detected local API for ${device.airconAddress}: ${useHttps ? "https" : "http"}`,
+                );
+                this.log.debug(`${device.name}: getDeviceInfo() | ret: \n${JSON.stringify(contents, null, 2)}`);
+                return;
             } catch (error) {
                 if (this.stopping) {
                     throw error;
@@ -781,16 +770,86 @@ class MHIWFRac extends utils.Adapter {
         return run;
     }
 
-    // Request helpers propagate errors. updateDevice() and setStateVal() own error handling and state transitions.
-    async update_account_info(device) {
-        //Update the account info on the airco (sets to operator id of the device)
-        const contents = {
-            accountId: OPERATORID,
-            [KEY_AIRCON_ID]: device.airconId,
-            remote: 0,
-            timezone: TIMEZONE,
-        };
-        await this._postConnection(device, COMMAND_UPDATE_ACCOUNT_INFO, contents);
+    async getDeviceInfo(device, disableRetry = false) {
+        const cmd = "getDeviceInfo";
+        const readApiVer = "1.0";
+        const ret = await this._postConnection(device, cmd, undefined, readApiVer, disableRetry);
+        const contents = ret.response?.contents;
+        if (!contents?.airconId || !contents.macAddress) {
+            throw new Error(`Invalid ${cmd} response: \n${JSON.stringify(ret.response, null, 2)}`);
+        }
+        return contents;
+    }
+
+    async getAirconStat(device) {
+        const cmd = "getAirconStat";
+        const readApiVer = "1.0";
+        const ret = await this._postConnection(
+            device,
+            cmd,
+            {
+                [KEY_AIRCON_ID]: device.airconId,
+            },
+            readApiVer,
+        );
+        if (typeof ret.response?.contents?.airconStat !== "string") {
+            throw new Error(`Invalid ${cmd} response: \n${JSON.stringify(ret.response, null, 2)}`);
+        }
+        return ret.response.contents;
+    }
+
+    async setAirconStat(device, airconStat) {
+        const cmd = "setAirconStat";
+        const apiVer = device.getApiVer();
+        const ret = await this._postConnection(
+            device,
+            cmd,
+            {
+                [KEY_AIRCON_ID]: device.airconId,
+                [KEY_AIRCON_STAT]: airconStat,
+            },
+            apiVer,
+            false,
+            device.getOpemode(),
+        );
+        if (typeof ret.response?.contents?.airconStat !== "string") {
+            throw new Error(`Invalid ${cmd} response: \n${JSON.stringify(ret.response, null, 2)}`);
+        }
+        return ret.response.contents;
+    }
+
+    async updateAccountInfo(device) {
+        const cmd = "updateAccountInfo";
+        const apiVer = device.getApiVer();
+        const ret = await this._postConnection(
+            device,
+            cmd,
+            {
+                accountId: device.getOperatorId(apiVer),
+                [KEY_AIRCON_ID]: device.airconId,
+                remote: 0,
+                timezone: TIMEZONE,
+            },
+            apiVer,
+        );
+        // store the updated registered api version
+        device.registeredApiVer = apiVer;
+        return ret;
+    }
+
+    async deleteAccountInfo(device) {
+        const cmd = "deleteAccountInfo";
+        const apiVer = device.getApiVer();
+        const operatorId = device.getOperatorId(apiVer);
+        return await this._postConnection(
+            device,
+            cmd,
+            {
+                accountId: operatorId,
+                [KEY_AIRCON_ID]: device.airconId,
+            },
+            apiVer,
+        );
     }
 
     /**
@@ -801,16 +860,13 @@ class MHIWFRac extends utils.Adapter {
      */
     async connectDevice(device) {
         await this.detectDeviceConnection(device);
-        const ret = await this._postConnection(device, COMMAND_GET_DEVICE_INFO);
-        const contents = ret.response?.contents;
-        if (!contents?.airconId || !contents.macAddress) {
-            throw new Error(`Invalid ${COMMAND_GET_DEVICE_INFO} response: ${JSON.stringify(ret.response)}`);
-        }
+        const contents = await this.getDeviceInfo(device);
         device.airconId = contents.airconId;
         device.airconApMode = contents.apMode;
         device.airconMac = contents.macAddress;
         await this.initIOBStates(device);
-        await this.update_account_info(device);
+        // The first status read supplies the firmware and model needed for account registration.
+        device.registeredApiVer = "";
         this.log.info(`${device.name}: Connected successfully to ${device.airconAddress}`);
     }
 
@@ -883,34 +939,28 @@ class MHIWFRac extends utils.Adapter {
     }
 
     async getDataFromDevice(device) {
-        const ret = await this._postConnection(device, COMMAND_GET_AIRCON_STAT, {
-            [KEY_AIRCON_ID]: device.airconId,
-        });
-        const contents = ret.response?.contents;
-        if (typeof contents?.airconStat !== "string") {
-            throw new Error(`Invalid ${COMMAND_GET_AIRCON_STAT} response: ${JSON.stringify(ret.response)}`);
-        }
+        const contents = await this.getAirconStat(device);
         device.acCoder.fromBase64(device.airconStat, contents.airconStat);
-        this.log.debug(`${device.name}: getDataFromDevice | AirconStat::${JSON.stringify(device.airconStat)}`);
+        this.log.debug(
+            `${device.name}: getDataFromDevice | AirconStat::\n${JSON.stringify(device.airconStat, null, 2)}`,
+        );
         device.firmwareVersion_wireless = contents.wireless?.firmVer ?? device.firmwareVersion_wireless;
         device.firmwareVersion_mcu = contents.mcu?.firmVer ?? device.firmwareVersion_mcu;
         device.firmwareType = contents.firmType ?? device.firmwareType;
         device.connected_accounts = contents.numOfAccount ?? device.connected_accounts;
         device.ledStat = contents.ledStat ?? device.ledStat;
         device.autoHeating = contents.autoHeating ?? device.autoHeating;
+        if (device.registeredApiVer !== device.getApiVer()) {
+            await this.updateAccountInfo(device);
+        }
     }
 
     async sendDataToDevice(device) {
-        this.log.debug(`${device.name}: sendDataToDevice | AirconStat::${JSON.stringify(device.airconStat)}`);
-        const ret = await this._postConnection(device, COMMAND_SET_AIRCON_STAT, {
-            [KEY_AIRCON_ID]: device.airconId,
-            [KEY_AIRCON_STAT]: device.acCoder.toBase64(device.airconStat),
-        });
-        const airconStat = ret.response?.contents?.airconStat;
-        if (typeof airconStat !== "string") {
-            throw new Error(`Invalid ${COMMAND_SET_AIRCON_STAT} response: ${JSON.stringify(ret.response)}`);
-        }
-        device.acCoder.fromBase64(device.airconStat, airconStat);
+        this.log.debug(
+            `${device.name}: sendDataToDevice | AirconStat::\n${JSON.stringify(device.airconStat, null, 2)}`,
+        );
+        const contents = await this.setAirconStat(device, device.acCoder.toBase64(device.airconStat));
+        device.acCoder.fromBase64(device.airconStat, contents.airconStat);
     }
 
     name2id(pName) {

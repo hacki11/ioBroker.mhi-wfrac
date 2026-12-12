@@ -10,6 +10,7 @@
         // check JS files
         "allowJs": true,
         "checkJs": true,
+        "types": ["node"],
 
         // This is necessary for the automatic typing of the adapter config
         "resolveJsonModule": true,

@@ -62,11 +62,12 @@
     "main.js"
   ],
   "scripts": {
-    "test:js": "mocha --config test/mocharc.custom.json \"{!(node_modules|test)/**/*.test.js,*.test.js,test/**/test!(PackageFiles|Startup).js}\"",
+    "test:js": "mocha --config test/mocharc.custom.json --ignore tools/wfrac-simulator/simulator.test.js \"{!(node_modules|test)/**/*.test.js,*.test.js,test/**/test!(PackageFiles|Startup).js}\"",
     "simulator": "node tools/wfrac-simulator/simulator.js",
     "test:simulator": "mocha --config test/mocharc.custom.json \"tools/wfrac-simulator/*.test.js\"",
+    "test:integration:simulator": "mocha --config test/mocharc.custom.json \"test/simulator/*.js\" \"tools/wfrac-simulator/simulator.test.js\"",
     "test:package": "mocha test/package --exit",
-    "test:integration": "mocha test/integration --exit",
+    "test:integration": "npm run test:integration:simulator && mocha test/integration --exit",
     "test": "npm run test:js && npm run test:package",
     "check": "tsc --noEmit -p tsconfig.check.json",
     "lint": "eslint -c eslint.config.mjs .",

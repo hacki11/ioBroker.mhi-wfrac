@@ -172,6 +172,18 @@
                 ><button id="reject">Inject result</button> <button id="accounts">Clear accounts</button
                 ><button id="clear">Clear request log</button>
             </div>
+            <div class="controls">
+                <label
+                    >Next response delay (ms)<input
+                        id="delay"
+                        type="number"
+                        min="0"
+                        max="120000"
+                        step="1000"
+                        value="15000"
+                /></label>
+                <button id="slow">Delay next response</button>
+            </div>
             <pre id="status"></pre>
         </section>
         <section>
@@ -253,6 +265,7 @@
                         state: data.state,
                         accounts: data.accounts,
                         nextResult: data.nextResult,
+                        nextResponseDelayMs: data.nextResponseDelayMs,
                         expires: data.expires,
                         scenarioError: data.lastScenarioError,
                     },
@@ -298,6 +311,7 @@
                 }),
             );
             action("reject", () => control({ nextResult: Number(el("result").value) }));
+            action("slow", () => control({ nextResponseDelayMs: Number(el("delay").value) }));
             action("accounts", () => control({ clearAccounts: true }));
             action("clear", () => control({ clearLog: true }));
             action("run", () => api("/api/scenario", "POST", { steps: JSON.parse(el("scenario").value) }));

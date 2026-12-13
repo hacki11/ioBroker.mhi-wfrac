@@ -61,8 +61,8 @@ async function control(simulator, patch) {
     return { status: response.status, body: await response.json() };
 }
 
-async function withSimulator(profile, fn) {
-    const simulator = new Simulator({ profile, devicePort: 0, controlPort: 0 });
+async function withSimulator(profile, fn, requestGapMs = 0) {
+    const simulator = new Simulator({ profile, devicePort: 0, controlPort: 0, requestGapMs });
     try {
         await simulator.start();
         await fn(simulator);
@@ -138,6 +138,69 @@ describe("WF-RAC simulator over real sockets", function () {
             });
         });
     }
+
+    it("delays exactly one response and keeps subsequent responses fast", async () => {
+        await withSimulator("wfrac-v1", async simulator => {
+            assert.equal((await control(simulator, { nextResponseDelayMs: 60 })).status, 200);
+            const started = Date.now();
+            assert.equal((await request(simulator, "getAirconStat")).result, 0);
+            assert.ok(Date.now() - started >= 45);
+            assert.equal(simulator.nextResponseDelayMs, 0);
+            assert.equal(simulator.requests.at(-1).responseDelayMs, 60);
+            assert.equal(simulator.requests.at(-1).delivered, true);
+            assert.equal((await request(simulator, "getAirconStat")).result, 0);
+            assert.equal(simulator.requests.at(-1).responseDelayMs, 0);
+            assert.equal((await control(simulator, { nextResponseDelayMs: -1 })).status, 400);
+        });
+    });
+
+    it("applies a write even when its delayed confirmation exceeds the client's timeout", async () => {
+        await withSimulator("wfrac-v1", async simulator => {
+            await request(simulator, "updateAccountInfo", "1.0", {
+                accountId: "test-operator",
+                remote: 0,
+                timezone: "UTC",
+            });
+            const state = new AirconStat();
+            Object.assign(state, {
+                operation: true,
+                operationMode: 0,
+                presetTemp: 24,
+                airFlow: 0,
+                windDirectionUD: 0,
+                windDirectionLR: 0,
+            });
+            await control(simulator, { nextResponseDelayMs: 500 });
+            await assert.rejects(
+                request(simulator, "setAirconStat", "1.0", { airconStat: new Coder(null).toBase64(state) }),
+                { code: "ETIMEDOUT" },
+            );
+            assert.equal(simulator.state.power, true);
+            assert.equal(simulator.requests.at(-1).responseDelayMs, 500);
+            assert.equal(simulator.requests.at(-1).delivered, false);
+            assert.equal((await request(simulator, "getAirconStat")).result, 0);
+        });
+    });
+
+    it("uses one queue across different clients and waits between responses", async () => {
+        await withSimulator(
+            "wfrac-v1",
+            async simulator => {
+                await control(simulator, { nextResponseDelayMs: 30 });
+                const [first, second] = await Promise.all([
+                    request(simulator, "getDeviceInfo", "1.0", {}, { deviceId: "client-a" }),
+                    request(simulator, "getDeviceInfo", "1.0", {}, { deviceId: "client-b" }),
+                ]);
+                assert.equal(first.result, 0);
+                assert.equal(second.result, 0);
+                assert.equal(simulator.requests.length, 2);
+                assert.ok(
+                    Date.parse(simulator.requests[1].startedAt) - Date.parse(simulator.requests[0].finishedAt) >= 45,
+                );
+            },
+            50,
+        );
+    });
 
     it("upgrades firmware with the same identity and refuses V1 writes while allowing reads", async () => {
         await withSimulator("https-v1", async simulator => {

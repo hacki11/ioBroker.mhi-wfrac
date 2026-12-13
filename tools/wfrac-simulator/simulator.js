@@ -5,6 +5,7 @@ const https = require("node:https");
 const fs = require("node:fs");
 const path = require("node:path");
 const { once } = require("node:events");
+const { setTimeout: wait } = require("node:timers/promises");
 const profiles = require("./profiles.json");
 const protocol = require("./protocol.js");
 
@@ -51,6 +52,10 @@ class Simulator {
         this.writer = "";
         this.lockSeconds = 60;
         this.nextResult = null;
+        this.nextResponseDelayMs = 0;
+        this.requestGapMs = options.requestGapMs ?? 1000;
+        this.requestQueue = Promise.resolve();
+        this.nextRequestAt = 0;
         this.sockets = new Set();
         this.server = null;
         this.timers = new Set();
@@ -74,6 +79,8 @@ class Simulator {
             writer: this.writer,
             lockSeconds: this.lockSeconds,
             nextResult: this.nextResult,
+            nextResponseDelayMs: this.nextResponseDelayMs,
+            requestGapMs: this.requestGapMs,
             requests: this.requests,
             profiles,
             devicePort: this.devicePort,
@@ -180,7 +187,16 @@ class Simulator {
     }
 
     validateControl(patch) {
-        const allowed = ["profile", "availability", "state", "nextResult", "lockSeconds", "clearAccounts", "clearLog"];
+        const allowed = [
+            "profile",
+            "availability",
+            "state",
+            "nextResult",
+            "nextResponseDelayMs",
+            "lockSeconds",
+            "clearAccounts",
+            "clearLog",
+        ];
         if (Object.keys(patch).some(key => !allowed.includes(key))) {
             throw new Error("Unknown control field");
         }
@@ -210,6 +226,14 @@ class Simulator {
                 throw new Error(`Invalid ${key}`);
             }
         }
+        if (
+            patch.nextResponseDelayMs !== undefined &&
+            (!Number.isInteger(patch.nextResponseDelayMs) ||
+                patch.nextResponseDelayMs < 0 ||
+                patch.nextResponseDelayMs > 120000)
+        ) {
+            throw new Error("nextResponseDelayMs must be an integer between 0 and 120000");
+        }
     }
 
     control(patch) {
@@ -237,6 +261,9 @@ class Simulator {
             }
             if (patch.nextResult !== undefined) {
                 this.nextResult = patch.nextResult;
+            }
+            if (patch.nextResponseDelayMs !== undefined) {
+                this.nextResponseDelayMs = patch.nextResponseDelayMs;
             }
             if (patch.clearAccounts) {
                 this.accounts.clear();
@@ -285,18 +312,79 @@ class Simulator {
         }
         const body = await readJson(request);
         const command = request.url.slice("/beaver/command/".length);
-        const entry = { id: ++this.sequence, time: new Date().toISOString(), request: body, result: null };
+        const entry = {
+            id: ++this.sequence,
+            time: new Date().toISOString(),
+            request: body,
+            result: null,
+            responseDelayMs: 0,
+            delivered: false,
+            startedAt: "",
+            finishedAt: "",
+        };
         this.requests.push(entry);
         if (this.requests.length > 200) {
             this.requests.shift();
         }
+        const controller = new AbortController();
+        const abort = () => controller.abort();
+        response.once("close", abort);
+        const execute = async () => {
+            try {
+                controller.signal.throwIfAborted();
+                const remaining = this.nextRequestAt - performance.now();
+                if (remaining > 0) {
+                    await wait(remaining, undefined, { signal: controller.signal });
+                }
+                controller.signal.throwIfAborted();
+                entry.startedAt = new Date().toISOString();
+                try {
+                    await this.respondDevice(command, body, response, entry);
+                } finally {
+                    entry.finishedAt = new Date().toISOString();
+                    this.nextRequestAt = performance.now() + this.requestGapMs;
+                }
+            } catch (error) {
+                if (!controller.signal.aborted) {
+                    throw error;
+                }
+            } finally {
+                response.off("close", abort);
+            }
+        };
+        const run = this.requestQueue.then(execute, execute);
+        this.requestQueue = run.catch(() => {});
+        await run;
+    }
+
+    async respondDevice(command, body, response, entry) {
         if (this.availability === "timeout") {
+            await once(response, "close");
             return;
         } // Hold until the client's timeout or a control change closes it.
         const result =
             this.nextResult === null ? this.execute(command, body) : { result: this.nextResult, contents: {} };
         this.nextResult = null;
         entry.result = result.result;
+        const delay = this.nextResponseDelayMs;
+        this.nextResponseDelayMs = 0;
+        entry.responseDelayMs = delay;
+        // Apply the command first: a client timeout does not imply the write failed.
+        if (delay > 0 && !response.destroyed) {
+            await new Promise(resolve => {
+                const done = () => {
+                    clearTimeout(timer);
+                    response.off("close", done);
+                    resolve(undefined);
+                };
+                const timer = setTimeout(done, delay);
+                response.once("close", done);
+            });
+        }
+        if (response.destroyed) {
+            return;
+        }
+        entry.delivered = true;
         send(response, 200, { apiVer: "1.0", command, ...result });
     }
 

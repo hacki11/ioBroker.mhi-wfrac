@@ -2,76 +2,9 @@
 
 const assert = require("node:assert/strict");
 const { describe, it } = require("mocha");
-const proxyquire = require("proxyquire").noCallThru();
 const Device = require("./lib/Device.js");
 
-const STATE = "AAern7D/AAAAAAATigAAAAAAAf////+fK4EECRcwnAAAiAIAAwAAAAAAAAOAIJz/gBDo/5QQBgCLOQ==";
-const info = { airconId: "unit", macAddress: "unit", apMode: 0 };
-const status = { airconStat: STATE, wireless: { firmVer: "025" }, mcu: { firmVer: "200" } };
-
-class TestAdapter {
-    constructor() {
-        this.config = { interval: 20, devices: [{ enabled: true, ip: "192.0.2.1", name: "AC" }] };
-        this.messages = { silly: [], debug: [], info: [], warn: [], error: [] };
-        this.log = Object.fromEntries(
-            Object.keys(this.messages).map(level => [level, message => this.messages[level].push(message)]),
-        );
-        this.objects = {};
-        this.states = {};
-        this.timers = [];
-        this.FORBIDDEN_CHARS = /[\s.]/g;
-    }
-    on() {}
-    getStatesOf(callback) {
-        callback(null, []);
-    }
-    async getObjectAsync(id) {
-        return this.objects[id] ?? this.objects[id.replace(/^mhi-wfrac\.0\./, "")];
-    }
-    async setObjectNotExistsAsync(id, object) {
-        this.objects[id] ??= object;
-    }
-    subscribeStates() {}
-    async setState(id, value, ack) {
-        this.states[id] = { value, ack };
-    }
-    setTimeout(callback) {
-        this.timers.push(callback);
-        return this.timers.length;
-    }
-    clearTimeout() {
-        this.timers = [];
-    }
-}
-
-/**
- * @param {(request: any, url: string, options: any) => Promise<any>} [respond]
- * @param {any} [axiosTransport]
- */
-function createAdapter(
-    respond = async request => ({ result: 0, contents: request.command === "getDeviceInfo" ? info : status }),
-    axiosTransport = undefined,
-) {
-    const requests = [];
-    const create = proxyquire("./main.js", {
-        "@iobroker/adapter-core": { Adapter: TestAdapter },
-        axios: axiosTransport ?? {
-            post: async (url, data, options) => {
-                requests.push({ url, data, options });
-                return { data: await respond(data, url, options) };
-            },
-        },
-        "axios-retry": { default: () => {} },
-    });
-    const adapter = create({});
-    return { adapter, requests };
-}
-
-function addDevice(adapter, address = "192.0.2.1") {
-    const device = new Device(adapter.log, "AC", address);
-    adapter.devices.push(device);
-    return device;
-}
+const { STATE, info, status, createAdapter, addDevice } = require("./test/lib/adapter.js");
 
 function deferred() {
     let resolve = value => {};
@@ -634,16 +567,23 @@ describe("queued state changes", () => {
     });
 });
 
-
 describe("firmware-dependent API", () => {
     it("selects the write version from current firmware on every call", () => {
         const { adapter } = createAdapter();
         const device = addDevice(adapter);
         assert.equal(device.getApiVer(), "1.0");
         for (const [mcu, expected] of [
-            ["139", "1.0"], ["140", "2.0"], ["199", "2.0"], ["200", "1.0"],
-            ["219", "1.0"], ["220", "2.0"], ["299", "2.0"], ["300", "1.0"],
-            ["unknown", "1.0"], ["", "1.0"], ["222x", "1.0"],
+            ["139", "1.0"],
+            ["140", "2.0"],
+            ["199", "2.0"],
+            ["200", "1.0"],
+            ["219", "1.0"],
+            ["220", "2.0"],
+            ["299", "2.0"],
+            ["300", "1.0"],
+            ["unknown", "1.0"],
+            ["", "1.0"],
+            ["222x", "1.0"],
         ]) {
             device.firmwareVersion_mcu = mcu;
             assert.equal(device.getApiVer(), expected, mcu);
@@ -687,7 +627,8 @@ describe("firmware-dependent API", () => {
         /** @type {{ airconStat: string, wireless?: { firmVer: string }, mcu?: { firmVer: string } }} */
         let contents = status;
         const { adapter, requests } = createAdapter(async request => ({
-            result: 0, contents: request.command === "getDeviceInfo" ? info : contents,
+            result: 0,
+            contents: request.command === "getDeviceInfo" ? info : contents,
         }));
         const device = addDevice(adapter);
         await adapter.updateDevice(device);
@@ -713,9 +654,16 @@ describe("firmware-dependent API", () => {
         let fail = true;
         const { adapter, requests } = createAdapter(async request => {
             if (request.command === "updateAccountInfo" && upgraded && fail) throw new Error("timeout");
-            return { result: 0, contents: request.command === "getDeviceInfo" ? info : {
-                ...status, mcu: { firmVer: upgraded ? "222" : "200" },
-            } };
+            return {
+                result: 0,
+                contents:
+                    request.command === "getDeviceInfo"
+                        ? info
+                        : {
+                              ...status,
+                              mcu: { firmVer: upgraded ? "222" : "200" },
+                          },
+            };
         });
         const device = addDevice(adapter);
         await adapter.updateDevice(device);
@@ -744,7 +692,6 @@ describe("firmware-dependent API", () => {
     });
 });
 
-
 describe("device reachability states", () => {
     it("creates the new role while retaining the legacy online state", async () => {
         const { adapter } = createAdapter();
@@ -758,10 +705,8 @@ describe("device reachability states", () => {
 
     it("resets persisted reachability states at startup", async () => {
         const { adapter } = createAdapter();
-        adapter.getStatesOf = callback => callback(null, [
-            { _id: "mhi-wfrac.0.unit.online" },
-            { _id: "mhi-wfrac.0.unit.unreachable" },
-        ]);
+        adapter.getStatesOf = callback =>
+            callback(null, [{ _id: "mhi-wfrac.0.unit.online" }, { _id: "mhi-wfrac.0.unit.unreachable" }]);
         adapter.resetConnectionState();
         await Promise.resolve();
         assert.deepEqual(adapter.states["mhi-wfrac.0.unit.online"], { value: false, ack: true });
@@ -769,39 +714,54 @@ describe("device reachability states", () => {
     });
 });
 
+describe("per-device HTTP request queue", () => {
+    it("serializes direct command helpers and paces them without blocking another unit", async () => {
+        const firstStarted = deferred();
+        const releaseFirst = deferred();
+        const waits = [];
+        let firstSeen = false;
+        const { adapter, requests } = createAdapter(
+            async (_request, url) => {
+                if (new URL(url).hostname === "192.0.2.1" && !firstSeen) {
+                    firstSeen = true;
+                    firstStarted.resolve(undefined);
+                    await releaseFirst.promise;
+                }
+                return { result: 0, contents: info };
+            },
+            undefined,
+            async milliseconds => {
+                waits.push(milliseconds);
+            },
+        );
+        const first = addDevice(adapter);
+        const second = addDevice(adapter, "192.0.2.2");
+        const pending = adapter.getDeviceInfo(first);
+        await firstStarted.promise;
+        const queued = adapter.getDeviceInfo(first);
+        await adapter.getDeviceInfo(second);
+        assert.equal(requests.length, 2);
+        releaseFirst.resolve(undefined);
+        await Promise.all([pending, queued]);
+        assert.equal(requests.length, 3);
+        assert.equal(waits.length, 1);
+        assert.ok(waits[0] > 900 && waits[0] <= 1000);
+    });
 
-describe("adapter with the standalone simulator", function () {
-    this.timeout(10000);
-    it("initializes, recovers from an outage, and registers V2 after a runtime upgrade over HTTPS", async () => {
-        const { Simulator } = require("./tools/wfrac-simulator/simulator.js");
-        const simulator = new Simulator({ profile: "https-v1", devicePort: 0, controlPort: 0 });
-        const { adapter } = createAdapter(undefined, require("axios").create({ proxy: false }));
-        const device = addDevice(adapter, "127.0.0.1");
-        adapter.buildDeviceUrl = (connection, command) =>
-            `${connection.useHttps ? "https" : "http"}://127.0.0.1:${simulator.devicePort}/beaver/command/${command}`;
-        try {
-            await simulator.start();
-            await adapter.updateDevice(device);
-            assert.equal(device.status, Device.STATUS.READY);
-            assert.equal(device.registeredApiVer, "1.0");
-            assert.equal(device.firmwareVersion_mcu, "200");
-            await simulator.control({ availability: "refused" });
-            await adapter.updateDevice(device);
-            assert.equal(device.status, Device.STATUS.OFFLINE);
-            assert.equal(adapter.states[`${simulator.mac}.unreachable`].value, true);
-            await simulator.control({ profile: "https-v2", availability: "online" });
-            await adapter.updateDevice(device);
-            assert.equal(device.status, Device.STATUS.READY);
-            assert.equal(device.registeredApiVer, "2.0");
-            assert.equal(device.firmwareVersion_mcu, "222");
-            assert.equal(adapter.states[`${simulator.mac}.unreachable`].value, false);
-            await adapter.setStateVal(`mhi-wfrac.0.${simulator.mac}.power`, { val: true });
-            assert.equal(simulator.state.power, true);
-            const registration = simulator.requests.filter(entry => entry.request.command === "updateAccountInfo");
-            assert.deepEqual(registration.map(entry => entry.request.apiVer), ["1.0", "2.0"]);
-            assert.equal(registration[1].request.operatorId, simulator.mac);
-        } finally {
-            await simulator.stop();
-        }
+    it("cancels the pacing wait on unload without sending the next request", async () => {
+        const waiting = deferred();
+        const { adapter, requests } = createAdapter(undefined, undefined, (_milliseconds, _value, { signal }) => {
+            waiting.resolve(undefined);
+            return new Promise((_resolve, reject) =>
+                signal.addEventListener("abort", () => reject(signal.reason), { once: true }),
+            );
+        });
+        const device = addDevice(adapter);
+        await adapter.getDeviceInfo(device);
+        const pending = assert.rejects(adapter.getDeviceInfo(device), { name: "AbortError" });
+        await waiting.promise;
+        await adapter.onUnload(() => {});
+        await pending;
+        assert.equal(requests.length, 1);
     });
 });

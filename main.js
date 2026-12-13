@@ -8,6 +8,7 @@ const utils = require("@iobroker/adapter-core");
 const Device = require("./lib/Device.js");
 const axios = require("axios");
 const https = require("node:https");
+const { setTimeout: wait } = require("node:timers/promises");
 const axiosRetry = require("axios-retry").default;
 axiosRetry(axios, {
     retries: 4,
@@ -693,6 +694,37 @@ class MHIWFRac extends utils.Adapter {
      * @param {number} [opemode]
      */
     async _postConnection(device, cmd, contents, apiVer, disableRetry = false, opemode = undefined) {
+        const execute = async () => {
+            this.requestController.signal.throwIfAborted();
+            const remaining = device.nextRequestAt - performance.now();
+            if (remaining > 0) {
+                await wait(remaining, undefined, { signal: this.requestController.signal });
+            }
+            this.requestController.signal.throwIfAborted();
+            try {
+                return await this._sendRequest(device, cmd, contents, apiVer, disableRetry, opemode);
+            } finally {
+                // Retry delays are already at least 3 seconds; hold the slot until all attempts finish.
+                device.nextRequestAt = performance.now() + 1000;
+            }
+        };
+        const run = device.requestQueue.then(execute, execute);
+        device.requestQueue = run.then(
+            () => {},
+            () => {},
+        );
+        return run;
+    }
+
+    /**
+     * @param {Device} device
+     * @param {string} cmd
+     * @param {object | string | undefined} contents
+     * @param {string} apiVer
+     * @param {boolean} [disableRetry]
+     * @param {number} [opemode]
+     */
+    async _sendRequest(device, cmd, contents, apiVer, disableRetry = false, opemode = undefined) {
         this.requestController.signal.throwIfAborted();
         const url = this.buildDeviceUrl(device, cmd);
 
@@ -715,7 +747,7 @@ class MHIWFRac extends utils.Adapter {
 
         await axios
             .post(url, data, {
-                timeout: 5000, // Set a timeout of 5 seconds
+                timeout: 20000, // Allow slow modules up to 20 seconds to respond.
                 signal: this.requestController.signal,
                 httpsAgent: device.useHttps ? HTTPS_AGENT : undefined,
                 // Only override the retry option when retries are disabled: axios-retry merges this object over the

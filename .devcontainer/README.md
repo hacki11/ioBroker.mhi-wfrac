@@ -4,6 +4,9 @@ This directory allows you to develop your adapter in a dedicated Docker containe
 Once you're done with that, VSCode will prompt you to reopen the adapter directory in a container.
 ## WF-RAC simulator
 
-Optional simulated units can run alongside ioBroker. See
-[the simulator guide](../tools/wfrac-simulator/README.md) for startup commands,
+Three simulated units start automatically alongside ioBroker. Their dashboards
+appear in VS Code's Ports tab as `wfrac-legacy` (8181), `wfrac-v2` (8182), and
+`wfrac-zt` (8183).
+
+See [the simulator guide](../tools/wfrac-simulator/README.md) for startup commands,
 firmware profiles, dashboards, and offline/firmware-upgrade scenarios.

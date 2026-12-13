@@ -8,13 +8,28 @@
     // The .devcontainer/docker-compose.yml file contains any overrides you need/want to make.
     "dockerComposeFile": [ "docker-compose.yml" ],
 
-    // Forwarding the nginx port to access ioBroker Admin interface
-    "forwardPorts": ["nginx:80"],
+    // Forward ioBroker Admin and the three simulator dashboards.
+    "forwardPorts": ["nginx:80", "wfrac-legacy:8181", "wfrac-v2:8182", "wfrac-zt:8183"],
 
     // Name of the forwarded port
     "portsAttributes": {
         "nginx:80": {
             "label": "ioBroker"
+        },
+        "8181": {
+            "label": "wfrac-legacy",
+            "protocol": "http",
+            "onAutoForward": "silent"
+        },
+        "8182": {
+            "label": "wfrac-v2",
+            "protocol": "http",
+            "onAutoForward": "silent"
+        },
+        "8183": {
+            "label": "wfrac-zt",
+            "protocol": "http",
+            "onAutoForward": "silent"
         }
     },
 
@@ -36,8 +51,7 @@
         }
     },
 
-    // Uncomment the next line if you want start specific services in your Docker Compose config.
-    // "runServices": [],
+    "runServices": ["iobroker", "nginx", "wfrac-legacy", "wfrac-v2", "wfrac-zt"],
 
     // Uncomment the next line if you want to keep your containers running after VS Code shuts down.
     // "shutdownAction": "none",

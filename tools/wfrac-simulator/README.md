@@ -7,10 +7,14 @@ Nothing under `tools/` is included in the published adapter package.
 
 ## Run with the devcontainer
 
-From the **host**, in the repository root:
+The devcontainer starts all three simulators automatically. After changing the
+configuration, run **Dev Containers: Rebuild Container** once. VS Code's Ports tab
+shows labeled entries `wfrac-legacy`, `wfrac-v2`, and `wfrac-zt`.
+
+To start or rebuild just the simulators manually, run from the **host**, in the repository root:
 
 ```sh
-docker compose -p iobrokermhi-wfrac_devcontainer -f .devcontainer/docker-compose.yml --profile simulator up -d --build wfrac-legacy wfrac-v2 wfrac-zt
+docker compose -p iobrokermhi-wfrac_devcontainer -f .devcontainer/docker-compose.yml up -d --build wfrac-legacy wfrac-v2 wfrac-zt
 ```
 
 The project name above matches this repository's current devcontainer. This uses its existing Compose network. In the adapter configuration,
@@ -25,15 +29,15 @@ add these hostnames in the IP/address column (without a scheme or port):
 Each unit listens on device port **51443** inside the Compose network. The device
 ports are not published to the host; the adapter inside the devcontainer can reach
 them directly. Dashboard ports are bound to host loopback only. Inside the devcontainer,
-the corresponding control URLs are `http://wfrac-legacy:8080`, etc. If you use a custom
+the control URLs are `http://wfrac-legacy:8181`, `http://wfrac-v2:8182`, and
+`http://wfrac-zt:8183`. If you use a custom
 Compose project name for the devcontainer, use the same `-p NAME` when starting these
 services so they join the same network.
 
-The simulator is optional: ordinary devcontainer startup does not start it.
-To stop just these services, preserving ioBroker:
+To stop just the simulator services, preserving ioBroker:
 
 ```sh
-docker compose -p iobrokermhi-wfrac_devcontainer -f .devcontainer/docker-compose.yml --profile simulator stop wfrac-legacy wfrac-v2 wfrac-zt
+docker compose -p iobrokermhi-wfrac_devcontainer -f .devcontainer/docker-compose.yml stop wfrac-legacy wfrac-v2 wfrac-zt
 ```
 
 After changing simulator sources, rerun the `up -d --build` command.
@@ -106,7 +110,7 @@ Firmware changes preserve the MAC, settings, and accounts and clear the write lo
 Use same-branch profile pairs to reproduce an actual firmware upgrade. Restarting the
 process/container resets the simulator; there is no persistent storage.
 
-Control endpoints on dashboard port 8080:
+Control endpoints on the configured dashboard port (8080 standalone, 8181–8183 in Compose):
 
 - `GET /api/status`: current settings, profiles, accounts, and request log.
 - `POST /api/control`: change the fields below.
@@ -125,7 +129,20 @@ curl -X POST http://localhost:8181/api/control \
 
 Availability modes: `online`, `refused` (listener closed, active sockets destroyed),
 and `timeout` (accept requests but never answer until the client times out).
-Other controls: `state`, `nextResult` (nonnegative integer, once on the next device
+Use **Delay next response** with `15000` ms to test a slow successful response with
+the adapter's 20-second timeout, or `25000` ms to trigger a timeout and retries.
+The next arriving device request consumes the delay (including a background poll).
+The command is applied immediately; only its response is delayed. A timed-out write
+may therefore still have taken effect. The log shows `responseDelayMs` and `delivered`.
+Each simulated unit has one queue shared by all clients. It waits one second
+after each completed or disconnected request before processing the next one.
+Queue timing appears as `startedAt` and `finishedAt` in the log. Control requests
+use a separate server and are not held up by the device queue. The adapter also
+enforces a one-second gap between its own requests to each unit, including
+initialization and direct command helpers; Axios retries already wait at least
+three seconds. Requests to other units have independent queues.
+
+Other controls: `nextResponseDelayMs` (0–120000, once; 0 cancels), `state`, `nextResult` (nonnegative integer, once on the next device
 request; `null` cancels), `clearAccounts`, `clearLog`, and `lockSeconds`.
 Example state: `{ "state": { "power": true, "targetTemperature": 22.5 } }`.
 
@@ -147,17 +164,24 @@ reviewable. Allow for the configured polling interval and Axios retry delays.
 ## Tests and limits
 
 ```sh
-npm run test:simulator
+npm run test:integration:simulator
 npm run check
 npm run lint
 ```
 
-The simulator tests also run as part of `npm run test:js`. They use real ephemeral
-HTTP/HTTPS ports, verify frames with the real adapter coder, and test registration,
-upgrades, timeout/refusal recovery, bad requests, CRC rejection, and scenarios.
+The simulator's own tests stay in `tools/wfrac-simulator/simulator.test.js`.
+Adapter tests that use the simulator live under `test/simulator/adapter.js`.
+`npm run test:simulator` runs just the simulator tests and dashboard logic;
+`npm run test:integration:simulator` runs both the adapter and simulator socket tests; `npm run test:integration` runs this suite
+before the ioBroker startup tests. The suite takes roughly 40 seconds, including
+a real 20-second client timeout followed by an Axios retry. It verifies frames
+with the adapter coder, registration, upgrades, timeout/refusal recovery, bad
+requests, CRC rejection, scenarios, and the shared request queue.
+`npm run test:js` remains fast and includes only unit tests and dashboard logic.
 
 This is a protocol simulator, not an exact firmware emulator. No mDNS, MQTT/cloud,
-Wi-Fi provisioning, physical OTA, network rate limiting, or legacy TLS quirks are modeled.
+Wi-Fi provisioning, physical OTA, or legacy TLS quirks are modeled. The simulator queues complete
+HTTP requests; an idle socket that sends no request does not yet block the queue.
 The V1 write lock lasts 60 seconds; V2 uses the reported one-second window as a
 simulation choice (cross-client V2 locking is not established by the reference).
 `lockSeconds: 0` disables the timed window for manual tests. Table-full refusal uses

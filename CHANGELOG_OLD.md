@@ -1,4 +1,8 @@
 # Older changes
+## 2.1.5 (2025-04-28)
+* (hacki11) Fix: Errorhandler used undefined aircon channel
+* (hacki11) Increased retry count to workaround hourly aircon resets
+
 ## 2.1.4 (2025-04-27)
 * (hacki11) Use sanitized ID to check if online state can be modified
 

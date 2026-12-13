@@ -29,7 +29,7 @@ Thank you very much for your work - It really helped me a lot.
     Placeholder for the next version (at the beginning of the line):
     ### **WORK IN PROGRESS**
 -->
-### **WORK IN PROGRESS**
+### 2.4.0 (2026-12-13)
 - (hacki11) Use one shared connection queue per device with a one-second gap between requests
 - (hacki11) Increase the request timeout to 20 seconds to allow slow or busy devices to respond
 - (hacki11) Add a WF-RAC simulator with multiple device and firmware profiles, offline scenarios, and error injection
@@ -58,10 +58,6 @@ Thank you very much for your work - It really helped me a lot.
 
 ### 2.1.6 (2025-05-05)
 * (hacki11) Fix: `swingUpDown` was not writeable
-
-### 2.1.5 (2025-04-28)
-* (hacki11) Fix: Errorhandler used undefined aircon channel
-* (hacki11) Increased retry count to workaround hourly aircon resets
 
 [Older changelogs can be found there](CHANGELOG_OLD.md)
 

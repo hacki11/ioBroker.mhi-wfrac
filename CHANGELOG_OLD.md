@@ -1,4 +1,7 @@
 # Older changes
+## 2.1.6 (2025-05-05)
+* (hacki11) Fix: `swingUpDown` was not writeable
+
 ## 2.1.5 (2025-04-28)
 * (hacki11) Fix: Errorhandler used undefined aircon channel
 * (hacki11) Increased retry count to workaround hourly aircon resets

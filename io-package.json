@@ -1,8 +1,21 @@
 {
   "common": {
     "name": "mhi-wfrac",
-    "version": "2.4.0",
+    "version": "2.4.1",
     "news": {
+      "2.4.1": {
+        "en": "Fix adapter checker findings",
+        "de": "Adapter-Checker-Funde korrigieren",
+        "ru": "Исправьте результаты проверки адаптеров",
+        "pt": "Corrija os achados do Adapter Checker",
+        "nl": "De bevindingen van de adaptercontrole corrigeren",
+        "fr": "Résultats du Fix Adapter Checker",
+        "it": "Risolvi i risultati di Adapter Checker",
+        "es": "Corregir lo del comprobador de adaptadores",
+        "pl": "Napraw wyniki sprawdzania adaptera",
+        "uk": "Виправте результати перевірки адаптера",
+        "zh-cn": "修复适配器检查器的结果"
+      },
       "2.4.0": {
         "en": "Use one shared connection queue per device with a one-second gap between requests\nIncrease the request timeout to 20 seconds to allow slow or busy devices to respond\nAdd a WF-RAC simulator with multiple device and firmware profiles, offline scenarios, and error injection\nMaintenance (Adapter requirements & dependency updates)\nAdd an inverted `unreachable` state with role `indicator.maintenance.unreach`, keeping `online` for compatibility\nAdd account API V2 support for November 2026 firmware: WF-RAC 010/142, WF-RAC-HTTPS 033/222, and WCBN4612L 054/999 (wireless/MCU versions) based on the ([reference](https://github.com/blues-sechseck/Mitsubishi-WF-RAC-Integration/blob/main/docs/wf-rac-module-reference.md#account-management-v2-firmware-from-november-2026)).\nAutomatically select the account API version and re-register when a firmware update changes it during runtime\nFix: the configured retries (axios-retry) never happened - a single failed request set the device offline (#34)\nFix: devices unreachable at adapter start are registered later instead of missing until a restart\nFix: no unhandled rejection when a state of an unregistered device is written\nFix: an error while writing ioBroker states no longer marks the device offline\nFix: requests to one device are sent one after another (the module handles only one connection)",
         "de": "Verwenden Sie eine gemeinsame Warteschlange pro Gerät im Abstand von 1 Sekunde\nErhöhen Sie das Timeout auf 20 Sekunden, damit langsame Geräte reagieren\nWF-RAC-Simulator mit mehreren Geräte- und Firmware-Profilen, Offline-Szenarien und Fehlerinjektion\nWartung (Adapteranforderungen und Updates)\nUmgekehrt den Status `unerreichbar` mit der Rolle `indicator.maintenance.unreach` hinzufügen und `online` halten\nAccount API V2 Support für Firmware vom November 2026 hinzufügen: WF-RAC 010/142, WF-RAC-HTTPS 033/222 und WCBN4612L 054/999 (WLAN/MCU-Versionen) auf Basis der ([Referenz] (https://github.com/blues-sechseck/Mitsubishi-WF-RAC-Integration/blob/main/docs/wf-rac-module-reference.md#account-management-v2-firmware-from-november-2026)).\nAutomatisch die API-Version wählen und neu registrieren, wenn ein Firmware-Update sie ändert\nFix: Die konfigurierten Wiederholungen (Axios-Retry) gab es nie — eine einzige Anfrage hat das Gerät offline gesetzt (#34)\nFix: Geräte, die beim Adapterstart nicht erreichbar sind, werden erst nach dem Start registriert\nFix: Keine Ablehnung, wenn ein unregistriertes Gerät gemeldet wird\nFix: Ein Fehler beim Schreiben von ioBrokerstatus macht das Gerät nicht mehr offline\nFix: Anfragen an ein Gerät folgen dem anderen (das Modul verarbeitet nur eine Verbindung)",
@@ -80,19 +93,6 @@
         "pl": "Fix: Errorhandler używany nieokreślony kanał aircon\nZwiększona liczba powtórzeń do pracy wokół godzinowych resetów aircon",
         "uk": "Виправлення: Помилка використовується невизнаний повітряний канал\nПідвищений кількість птиця для роботизавчасні скидання повітря",
         "zh-cn": "修补: 错误处理器使用未定义的气孔通道\n增加重试次数,以在每小时的空调上重新工作"
-      },
-      "2.1.4": {
-        "en": "Use sanitized ID to check if online state can be modified",
-        "de": "Verwenden Sie sanitized ID, um zu überprüfen, ob der Online-Zustand geändert werden kann",
-        "ru": "Используйте дезинфицированный идентификатор, чтобы проверить, можно ли изменить состояние онлайн",
-        "pt": "Use ID higienizado para verificar se o estado on-line pode ser modificado",
-        "nl": "Gebruik sanitized ID om te controleren of online status kan worden gewijzigd",
-        "fr": "Utiliser un ID désinfecté pour vérifier si l'état en ligne peut être modifié",
-        "it": "Utilizzare ID igienico per verificare se lo stato online può essere modificato",
-        "es": "Use ID desinfectada para comprobar si el estado en línea puede ser modificado",
-        "pl": "Użyj identyfikatora sanitarnego, aby sprawdzić, czy stan online może być zmodyfikowany",
-        "uk": "Використовуйте санітарний ідентифікатор, щоб перевірити, чи можна змінити онлайн",
-        "zh-cn": "使用已消毒的ID检查在线状态是否可以修改"
       }
     },
     "titleLang": {

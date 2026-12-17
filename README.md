@@ -99,7 +99,7 @@ manual Docker commands, control API examples, and implementation limits.
 ## License
 MIT License
 
-Copyright (c) 2025-2026 hacki11
+Copyright (c) 2025-2026 hacki11  
 Copyright (c) 2023 W0w3  
 Copyright (c) 2023 wolkeSoftware
 

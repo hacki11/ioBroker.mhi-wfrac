@@ -29,6 +29,9 @@ Thank you very much for your work - It really helped me a lot.
     Placeholder for the next version (at the beginning of the line):
     ### **WORK IN PROGRESS**
 -->
+### **WORK IN PROGRESS**
+- (hacki11) Fix adapter checker findings
+
 ### 2.4.0 (2026-12-13)
 - (hacki11) Use one shared connection queue per device with a one-second gap between requests
 - (hacki11) Increase the request timeout to 20 seconds to allow slow or busy devices to respond
